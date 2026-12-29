@@ -8,6 +8,8 @@ import onnxruntime
 import jarvis_talk
 
 HOME = os.path.expanduser("~/.local/share/jarvis-tts")
+DAY = HOME + "/voice-day"
+FORGET_SECONDS = 2 * 86400
 HERE = os.path.dirname(os.path.realpath(__file__))
 NAME_MODEL = "mlx-community/whisper-large-v3-turbo"
 WHISPER = "mlx-community/whisper-large-v3-mlx"
@@ -16,7 +18,7 @@ START, START_BARGE = 4, 7
 SURE, SURE_BARGE = .5, .7
 DRAFT_FRAMES, END_FRAMES = 9, 20
 QUICK_FRAMES, LONG_FRAMES = 12, 44
-UNFINISHED = re.compile(r"(을|를|는데|은데|인데|하고|이랑|에서|에게|한테|부터|까지|처럼|보다|으로|면서|지만|니까|려고|거나|다가|는|은|의|랑|고|서|면|음|어+|그|저|좀|and|but|the|a|to|of|for|with|so|um|uh)[,.…\s]*$", re.I)
+UNFINISHED = re.compile(r"(을|를|는데|은데|인데|하고|이랑|에서|에게|한테|부터|까지|처럼|보다|으로|면서|지만|니까|때문에|라던가|라든가|려고|거나|다가|는|은|의|랑|고|서|면|음|어+|그|저|좀|너무|그냥|이제|근데|그런|그래서|그러면|내가|네가|너가|아니라|and|but|the|a|to|of|for|with|so|um|uh)[,.…\s]*$", re.I)
 FINISHED = re.compile(r"(줘|줘요|주세요|해라|하자|가자|할까|될까|을까|까요|있어|없어|했어|됐어|이야|거야|뭐야|어때|습니다|니다|세요|네요|아요|어요|해요|돼|보내|please|thanks|now)[.!?\s]*$|\?\s*$", re.I)
 SPARE_VOICE = "Daniel"
 SHORT_SECONDS, ALIKE_SHORT, ALIKE = 1.0, .38, .50
@@ -46,6 +48,46 @@ def ignorable(heard, speaking):
     own = words(speaking)
     same = sum(b.size for b in difflib.SequenceMatcher(None, said, own, False).get_matching_blocks())
     return len(said) >= 2 and same / len(said) >= .7
+
+
+def soft_sound(path):
+    at = np.arange(int(.32 * 24000)) / 24000
+    shape = np.sin(np.pi * at / at[-1]) ** 2 * (np.sin(2 * np.pi * 330 * at) + .4 * np.sin(2 * np.pi * 495 * at))
+    save_sound(path, shape * .03, 24000)
+
+
+def save_sound(path, sound, rate):
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as raw, wave.open(raw, "wb") as f:
+        f.setparams((1, 2, rate, 0, "NONE", ""))
+        f.writeframes((np.clip(sound, -1, 1) * 32767).astype(np.int16).tobytes())
+
+
+def keep(sound, text, now, folder=DAY):
+    try:
+        with open(os.path.join(folder, "until")) as f:
+            if now >= float(f.read()):
+                return False
+        name = "%.2f.wav" % now
+        save_sound(os.path.join(folder, name), sound, 16000)
+        with os.fdopen(os.open(os.path.join(folder, "heard.jsonl"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "w", encoding="utf-8") as f:
+            f.write(json.dumps({"file": name, "text": text}, ensure_ascii=False) + "\n")
+        return True
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as e:
+        print("recording: %r" % e, file=sys.stderr, flush=True)
+        return False
+
+
+def forget(now, folder=DAY):
+    try:
+        with open(os.path.join(folder, "until")) as f:
+            if now >= float(f.read()) + FORGET_SECONDS:
+                shutil.rmtree(folder)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        print("recording: %r" % e, file=sys.stderr, flush=True)
 
 
 def patience(text):
@@ -296,6 +338,7 @@ class Conversation:
         self.trouble, self.deserted = "", False
         self.sounds, self.audio = queue.Queue(), None
         self.shape, self.began = [], 0
+        self.soft = os.path.join(folder, "cue.wav")
 
     def order(self, line):
         try:
@@ -390,6 +433,11 @@ class Conversation:
             self.todo.extend(sentences(text))
             self.changed.notify_all()
 
+    def cue(self):
+        with self.changed:
+            if not (self.now or self.todo or self.hold or self.deserted):
+                self.order("play " + self.soft)
+
     def pause(self):
         with self.changed:
             if not self.hold:
@@ -427,10 +475,12 @@ class Conversation:
         while True:
             sound, speaking, final, pieces, no = self.sounds.get()
             if sound is None:
+                if mine and not resting:
+                    keep(whole, draft, time.time())
                 self.settle(draft, speaking, mine)
                 named = ()
                 continue
-            resting = self.resting
+            resting, whole = self.resting, sound
             likeness, at = find_call(called, sound, named + pieces, no) if resting else (0, 0)
             named = () if final else (at,) if at else named
             sound = sound[at * FRAME:]
@@ -460,6 +510,8 @@ class Conversation:
             if resting:
                 draft = "\u0001" + draft if draft else "자비스"
             if final:
+                if not resting:
+                    keep(whole, draft, time.time())
                 self.settle(draft, speaking, mine)
 
     def settle(self, text, speaking, mine):
@@ -524,7 +576,7 @@ class Conversation:
 
     def frames(self, stream, last_resort):
         turns, sure, speaking, seen, loud, drafted = Turns(), Detector(), "", 0, False, False
-        owner, doubted = Owner(), 0
+        owner, doubted, ended = Owner(), 0, None
         while True:
             raw = stream.read(FRAME * 2)
             if len(raw) < FRAME * 2:
@@ -553,13 +605,16 @@ class Conversation:
             elif isinstance(result, str):
                 drafted = False
                 speaking = " ".join([self.now] + list(self.todo)) if self.now else ""
-                self.words = ""
+                if ended:
+                    print("turn: %.1fs pause, had waited %.1fs after %r" % (time.time() - ended[0], ended[1], ended[2]), file=sys.stderr, flush=True)
+                self.words, ended = "", None
                 doubted = OWNER_CHECKS if speaking else 0
                 if not doubted:
                     self.pause()
                     emit("speech", over=False)
             elif result is not None:
                 same = drafted and turns.resumed == 0
+                ended = time.time(), turns.limit * FRAME / 16000, self.words[-12:]
                 self.sounds.put((None if same else result, speaking, True, turns.pieces, turns.no))
 
     def commands(self):
@@ -567,6 +622,8 @@ class Conversation:
             order = json.loads(line)
             if "say" in order:
                 self.say(order["say"])
+            if "cue" in order:
+                self.cue()
             if "resting" in order:
                 self.resting = order["resting"]
             if "words" in order:
@@ -598,7 +655,8 @@ def test():
         find_call(lambda sound: runs.append(1) or -5.7, np.zeros(NAME_SAMPLES), (), no)
     assert len(runs) == 1, "a full window is not scored twice"
     for text, frames in (("내일 회의 잡아줘", QUICK_FRAMES), ("오늘 일정 어때?", QUICK_FRAMES), ("내일 회의를", LONG_FRAMES),
-                         ("슬랙에 답장을 쓰는데", LONG_FRAMES), ("음 그리고", LONG_FRAMES), ("", END_FRAMES), ("open the", LONG_FRAMES)):
+                         ("슬랙에 답장을 쓰는데", LONG_FRAMES), ("음 그리고", LONG_FRAMES), ("모델 터보 말고 그냥", LONG_FRAMES), ("바로 차단하기 때문에", LONG_FRAMES),
+                         ("중국 사이트 빌리빌리라던가", LONG_FRAMES), ("자비스? 너 근데", LONG_FRAMES), ("", END_FRAMES), ("open the", LONG_FRAMES)):
         assert patience(text) == frames, text
     assert ignorable("응", "The build is done.") and not ignorable("응", "")
     assert ignorable("the build is done", "Boss, the build is done.") and not ignorable("빌드 다시 돌려", "The build is done.")
@@ -608,7 +666,32 @@ def test():
         for name in ("silero_vad.onnx", "speaker.onnx", "owner.npy"):
             open(os.path.join(home, name), "w").close()
         assert [text for _, text in gaps(home) if "Daniel" not in text] == []
+    with tempfile.TemporaryDirectory() as day:
+        day, second = os.path.join(day, "day"), np.full(16000, .5, np.float32)
+        assert not keep(second, "안녕", 5, day), "nothing is kept unless the owner asked for it"
+        os.mkdir(day)
+        with open(os.path.join(day, "until"), "w") as f:
+            f.write("10")
+        assert keep(second, "안녕", 5, day) and not keep(second, "안녕", 10, day), "keeping ends by itself"
+        with wave.open(os.path.join(day, "5.00.wav")) as f:
+            assert (f.getframerate(), f.getnframes()) == (16000, 16000)
+        assert json.load(open(os.path.join(day, "heard.jsonl"), encoding="utf-8")) == {"file": "5.00.wav", "text": "안녕"}
+        forget(10 + FORGET_SECONDS - 1, day)
+        assert os.path.exists(day)
+        forget(10 + FORGET_SECONDS, day)
+        assert not os.path.exists(day), "the recordings go away by themselves"
+        soft_sound(day + ".wav")
+        with wave.open(day + ".wav") as f:
+            peak = np.abs(np.frombuffer(f.readframes(f.getnframes()), np.int16)).max() / 32768
+        assert .01 < peak < .05, peak
     c = Conversation("")
+    played = []
+    c.order = played.append
+    c.cue()
+    c.now = "The build is done."
+    c.cue()
+    c.now = ""
+    assert played == ["play cue.wav"], "the soft sound never mixes with his words"
     c.todo.append("The build is done.")
     c.settle("내일 회의 잡아줘", "", True)
     assert list(c.todo) == ["The build is done."], "an answer that has not begun outlives what the owner says meanwhile"
@@ -646,6 +729,8 @@ def main():
             sys.exit(1)
     with tempfile.TemporaryDirectory() as folder:
         c = Conversation(folder)
+        soft_sound(c.soft)
+        forget(time.time())
         for work in (c.speaker, c.listener, c.commands):
             threading.Thread(target=work, daemon=True).start()
         c.hear()

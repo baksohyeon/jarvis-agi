@@ -61,6 +61,7 @@ FILLERS = ("Let me see, boss.", "Bear with me, boss.", "Allow me a moment.", "Le
 FILLER_SECONDS = 2.2
 PROGRESS = ("Still on it, boss.", "Still digging, boss.", "A little longer, if you please.", "The wheels are still turning, boss.")
 PROGRESS_SECONDS = (12, 12, 45, 90)
+HINT_SECONDS = (4, 6, 9, 14, 20)
 FOLLOW_SECONDS = 45
 HEARING_SECONDS = 90
 WAKE = re.compile(r"(헤이|저기|야|hey|okay|ok)?[ ,]*((?<![가-힣])|(?<=야))([자차짜쟈챠재제저져][ ]?[비삐피빗뷔]|잡이|짭이)[ ]?[스쓰수쑤즈슈]+(야|님|아|씨)?(?![가-힣])[ ,.!?~]*"
@@ -479,6 +480,7 @@ class Talk:
         self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes: None
         self.engine = self.resting = None
         self.turn, self.pending, self.spoke, self.filler, self.filler_at = threading.RLock(), False, False, "", 0
+        self.hinted_at, self.hints = 0, 0
         self.stopped, self.quiet_until = False, 0
         self.power, self.run = threading.RLock(), 0
         self.said_at, self.reports, self.report = 0, 0, ""
@@ -671,6 +673,7 @@ class Talk:
                     self.say("I need your word on this one, boss. Say approve or deny.")
             self.fill(time.time())
             self.carry_on(time.time())
+            self.hint(time.time())
             if self.mode in ("listening", "standby") and not question and not self.pending:
                 break
             time.sleep(.12)
@@ -705,6 +708,12 @@ class Talk:
                 if self.say(line):
                     self.report, self.reports = line, self.reports + 1
 
+    def hint(self, now):
+        with self.turn:
+            if (self.pending and not self.muted and not self.asked and self.mode == "thinking"
+                    and now - max(self.said_at, self.hinted_at) >= HINT_SECONDS[min(self.hints, len(HINT_SECONDS) - 1)] and self.order(cue=True)):
+                self.hinted_at, self.hints = now, self.hints + 1
+
     def dismissed(self):
         return self.stopped and not self.brain.beating and time.time() < self.quiet_until
 
@@ -718,7 +727,7 @@ class Talk:
             self.said_early = ""
             if not beat:
                 if not self.pending:
-                    self.spoke, self.reports = False, 0
+                    self.spoke, self.reports, self.hints = False, 0, 0
                 self.pending, self.stopped = True, False
 
     def remember(self, said):
@@ -906,7 +915,7 @@ class Talk:
             return
         sent = self.brain.recording and len(self.brain.typed) > self.brain.mark
         if not sent:
-            self.pending, self.stopped, self.spoke, self.reports = True, False, False, 0
+            self.pending, self.stopped, self.spoke, self.reports, self.hints = True, False, False, 0, 0
         self.mode = "thinking" if self.pending else "listening"
         if asked and WAKE_UP.search(asked):
             self.light.show(flare=True)
@@ -989,6 +998,24 @@ def test_one_bridge():
     assert not t.brain.typed, "only the owner's own words count as typed"
     queued = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "하나 더", "origin": {"kind": "human"}}}
     assert asked(queued) == "하나 더" and asked(user("(voice) x", origin={"kind": "human"})) == "(voice) x"
+
+
+def test_hint():
+    t, said, _ = quiet_talk()
+    heard(t)
+    began, cues = t.said_at, []
+    for tick in range(0, 600):
+        before = len(said)
+        t.hint(began + tick / 10)
+        cues += [tick / 10] if len(said) > before else []
+    assert cues == [4, 10, 19, 33, 53] and all(s == {"cue": True} for s in said), (cues, said)
+    for attribute, value in (("muted", True), ("asked", "rm -r?"), ("mode", "speaking"), ("pending", False)):
+        t, said, _ = quiet_talk()
+        heard(t)
+        setattr(t, attribute, value)
+        del said[:]
+        t.hint(t.said_at + 60)
+        assert not said, attribute
 
 
 def test_filler():
@@ -1236,7 +1263,7 @@ def test_waiting_ends():
         assert not said, why
 
 
-TURNS = (test_waiting_ends, test_long_job, test_one_bridge, test_filler, test_still_thinking_after_a_filler, test_notes_without_ko, test_early_not_twice,
+TURNS = (test_waiting_ends, test_long_job, test_one_bridge, test_hint, test_filler, test_still_thinking_after_a_filler, test_notes_without_ko, test_early_not_twice,
          test_reply_not_lost, test_late_entry, test_watch_survives, test_not_stuck_thinking)
 
 

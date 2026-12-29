@@ -346,6 +346,19 @@ struct Approval: View {
     }
 }
 
+struct Thinking: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 20)) { time in
+            let t = time.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 7) {
+                ForEach(0..<3, id: \.self) { i in
+                    Circle().fill(ice).frame(width: 6, height: 6).opacity(0.25 + 0.6 * pow(max(0, sin(t * 2.6 - Double(i) * 0.7)), 2))
+                }
+            }
+        }.frame(height: 10)
+    }
+}
+
 struct Words: View {
     @ObservedObject var s = state
     var card: some View {
@@ -362,10 +375,12 @@ struct Words: View {
         if s.tight { subtitle; approval } else { approval; subtitle }
     }
     @ViewBuilder var subtitle: some View {
-        if !s.text.isEmpty {
+        let thinking = s.mode == "thinking" && s.approve.isEmpty
+        if !s.text.isEmpty || thinking {
             VStack(spacing: 5) {
-                Text(s.text).font(.system(size: 21, weight: .medium)).foregroundStyle(s.who == "you" ? .white : ice)
+                if !s.text.isEmpty { Text(s.text).font(.system(size: 21, weight: .medium)).foregroundStyle(s.who == "you" ? .white : ice) }
                 if !s.ko.isEmpty { Text(s.ko).font(.system(size: 21)).foregroundStyle(.white.opacity(0.95)) }
+                if thinking { Thinking().padding(.top, s.text.isEmpty ? 0 : 4) }
             }
             .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
             .lineLimit(5).multilineTextAlignment(.center)
