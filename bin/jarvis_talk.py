@@ -52,7 +52,6 @@ KOREAN = {
     "Allow me a moment.": "잠시 시간을 주십시오.", "Let me think, boss.": "생각 좀 해 보겠습니다, 보스.",
     "Still on it, boss.": "아직 처리 중입니다, 보스.", "Still digging, boss.": "아직 파고드는 중입니다, 보스.",
     "A little longer, if you please.": "조금만 더 시간을 주십시오.", "The wheels are still turning, boss.": "바퀴는 아직 돌아가고 있습니다, 보스.",
-    "Indeed you are, boss.": "그렇고말고요, 보스.", "The suit is at the cleaners, but everything else is ready.": "수트는 세탁소에 있지만, 나머지는 준비됐습니다.",
 }
 LOST = "I may have missed that, boss."
 KOREAN[LOST] = "방금 말씀을 놓쳤을 수 있습니다, 보스."
@@ -926,13 +925,7 @@ class Talk:
     def heard(self, text, cut, kind="voice"):
         self.filler_at = 0
         if IRON_MAN.search(text):
-            self.light.show(flare=True, who="you", text="I AM IRON MAN")
-            self.mode = "listening"
-            self.brain.drop()
-            if not self.muted:
-                self.order(say="Indeed you are, boss. The suit is at the cleaners, but everything else is ready.")
-            self.behind(self.brain.dictate)
-            return
+            self.light.show(flare=True)
         asked = called(text)
         if asked == "":
             self.mode = "listening"
