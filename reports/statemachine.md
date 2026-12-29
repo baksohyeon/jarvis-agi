@@ -6,7 +6,7 @@
 
 확인: `~/.local/share/jarvis-tts/bin/python -W ignore test/statemachine_test.py`
 
-코드 지문: `003580b2a451b176`
+코드 지문: `22db1c457088552a`
 
 이 파일들이 바뀌면 위 시험이 실패한다. 상태와 전이가 그대로인지 보고, 달라졌으면 문서를 고친 뒤 시험이 알려 주는 새 지문을 적는다.
 

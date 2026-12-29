@@ -1,0 +1,55 @@
+# jarvis-agi
+
+> A voice assistant for macOS on Apple silicon. Wake name "Jarvis" or "자비스", local speech recognition and voice, a hologram with subtitles, and Claude Code as its brain. This file is for the agent that installs or configures it. Speak with the user in their own language.
+
+## Install
+
+1. Clone https://github.com/baksohyeon/jarvis-agi into a folder the user keeps, such as ~/jarvis-agi. The app remembers this path. After moving the folder, run `bin/jarvis --app` again.
+2. Run `bin/setup --check` and read what is missing. It needs Claude Code signed in, `brew install uv ffmpeg tmux`, and `xcode-select --install`. Ask before installing Homebrew or the Xcode tools.
+3. Tell the user that the next step downloads about 8 GB and needs about 10 GB of disk space. Then run `bin/setup`. It is safe to run again after a failure.
+4. Play the voice: `afplay ~/.local/share/jarvis-tts/voice/ref.wav`. Ask whether the user likes it. See "Voice" to change it.
+5. Run `bin/jarvis --app`. macOS asks for the microphone, and only the user can allow it.
+6. Ask how to address the user, which languages they speak and what they work on. Write the answers into `jarvis-notes.md`. Put no secrets in it. Git ignores this file.
+7. Offer to enrol the user's voice. See "Owner". Without this step Jarvis obeys anyone.
+8. Ask the user to say "Jarvis, what time is it?" Check the answer in `~/.local/share/jarvis-tts/conversation.log`. Do not report success before you see it there.
+
+Memory use was about 9 GB on an M4 Max with 64 GB. Smaller Macs are not measured.
+
+## Voice
+
+- Default: https://huggingface.co/jgkawell/jarvis (MIT files, emulates the film character). `bin/setup` downloads it and makes a sample. It is not stored in this repository.
+- Setup falls back to the macOS voice Daniel when the download fails. Try again with `bin/setup --voice jarvis`.
+- Another voice: get a clean recording of 5 to 15 seconds and its exact words, then run `bin/setup --voice FILE "WORDS"`. The old sample is kept as `ref.wav.before`.
+- Restart Jarvis after a change.
+
+## Owner
+
+Record five clips while the user talks normally, then enrol them:
+
+    for i in 1 2 3 4 5; do ffmpeg -y -f avfoundation -i ":default" -ac 1 -ar 16000 -t 4 clip$i.wav; done
+    bin/converse --enroll clip*.wav
+
+Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts/owner.npy` on this Mac.
+
+## Settings
+
+- Character and rules: `jarvis.md`
+- What it knows about the user: `jarvis-notes.md`
+- Lighter speech recognition for a small Mac: quit Jarvis, then `open --env JARVIS_WHISPER=turbo ~/Applications/Jarvis.app`. It understands Korean less well.
+- A separate Claude account for Jarvis: sign in once with `CLAUDE_CONFIG_DIR=~/.local/share/jarvis-tts/claude claude` in this folder, and trust the folder.
+- Another hologram: `xcrun swiftc -O -o ~/.local/share/jarvis-tts/hologram looks/ironman1.swift`
+- Calendar and mail: the user connects them in Claude Code with `/mcp`.
+- Rex and Orca are optional. With them, Jarvis shows approval requests from other coding agents.
+
+## Problems
+
+- What is missing: `bin/setup --check`
+- App log: `~/Library/Logs/jarvis.log`
+- No reaction to the name: check the microphone permission and the input device in System Settings.
+- Keep the approval gate `bin/jarvis_gate.py` on. It holds risky actions until the user approves them.
+
+## Changing the code
+
+- Write code without comments.
+- Run `bin/jarvis --test`, `bin/converse --test`, `python3 bin/jarvis_gate.py --test`, `test/types` and `~/.local/share/jarvis-tts/bin/python test/statemachine_test.py`.
+- `reports/statemachine.md` describes the states. Its fingerprint must match the code, and a test checks that.

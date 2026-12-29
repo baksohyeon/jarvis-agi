@@ -415,7 +415,7 @@ class Conversation:
     def listener(self):
         import mlx_whisper
         from huggingface_hub import try_to_load_from_cache as cached
-        model = WHISPER if os.environ.get("JARVIS_WHISPER") == "large" and any(isinstance(cached(WHISPER, f), str) for f in ("weights.npz", "weights.safetensors")) else NAME_MODEL
+        model = WHISPER if os.environ.get("JARVIS_WHISPER") != "turbo" and any(isinstance(cached(WHISPER, f), str) for f in ("weights.npz", "weights.safetensors")) else NAME_MODEL
         print("whisper", model, file=sys.stderr, flush=True)
         def transcribe(sound, **more):
             return mlx_whisper.transcribe(sound, path_or_hf_repo=model, condition_on_previous_text=False, temperature=0, **more)
