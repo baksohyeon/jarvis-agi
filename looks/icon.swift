@@ -18,7 +18,30 @@ let space = CGColorSpace(name: CGColorSpace.sRGB)!
 func color(_ r: Double, _ g: Double, _ b: Double, _ a: Double) -> CGColor { CGColor(colorSpace: space, components: [r, g, b, a])! }
 func shade(_ stops: [(Double, CGColor)]) -> CGGradient { CGGradient(colorsSpace: space, colors: stops.map(\.1) as CFArray, locations: stops.map { CGFloat($0.0) })! }
 
+func small(_ size: Int) -> Data {
+    let c = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    c.scaleBy(x: Double(size) / 16, y: Double(size) / 16)
+    let tile = CGPath(roundedRect: .init(x: 0, y: 0, width: 16, height: 16), cornerWidth: 3.7, cornerHeight: 3.7, transform: nil)
+    c.addPath(tile); c.clip()
+    c.drawLinearGradient(shade([(0, color(0.08, 0.34, 0.48, 1)), (1, color(0.01, 0.07, 0.13, 1))]), start: .init(x: 8, y: 16), end: .init(x: 8, y: 0), options: [])
+    c.setLineCap(.round)
+    func orbit(_ from: Double, _ to: Double) {
+        let turn = 32 * Double.pi / 180
+        let points = stride(from: from, through: to, by: 6).map { d -> CGPoint in
+            let x = 6.5 * cos(d * .pi / 180), y = 2.5 * sin(d * .pi / 180)
+            return .init(x: 8 + x * cos(turn) - y * sin(turn), y: 8 + x * sin(turn) + y * cos(turn))
+        }
+        c.addLines(between: points); c.setLineWidth(1.2); c.setStrokeColor(color(0.6, 0.94, 1, 1)); c.strokePath()
+    }
+    orbit(0, 180)
+    c.drawRadialGradient(shade([(0, color(0.2, 0.8, 1, 0.75)), (1, color(0.1, 0.6, 0.9, 0))]), startCenter: .init(x: 8, y: 8), startRadius: 2.4, endCenter: .init(x: 8, y: 8), endRadius: 6.2, options: [])
+    c.drawRadialGradient(shade([(0, color(1, 1, 1, 1)), (0.6, color(0.86, 0.99, 1, 1)), (0.9, color(0.42, 0.88, 1, 1)), (1, color(0.3, 0.8, 1, 0))]), startCenter: .init(x: 7.6, y: 8.6), startRadius: 0, endCenter: .init(x: 8, y: 8), endRadius: 3.7, options: [])
+    orbit(180, 360)
+    return NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
+}
+
 func draw(_ size: Int) -> Data {
+    if size <= 40 { return small(size) }
     let c = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     let level = size <= 40 ? 0 : size <= 72 ? 1 : 2, bold = size <= 20 ? 3.4 : size <= 40 ? 2.5 : size <= 72 ? 1.7 : size <= 140 ? 1.25 : 1.0, zoom = level == 0 ? 1.12 : 1.0
     c.scaleBy(x: Double(size) / 1024, y: Double(size) / 1024)
