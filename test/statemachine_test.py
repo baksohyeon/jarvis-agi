@@ -166,11 +166,12 @@ class Others(Case):
         t.mode, t.heard_at = mode, time.time() - 10
         return t, did
 
-    def test_an_announcement_does_not_wake_him(self):
+    def test_after_an_announcement_he_stays_up_but_listens_on_this_mac_only(self):
         t, did = self.awake("standby")
         t.event({"event": "speaking", "text": "Boss, x is done."})
         t.event({"event": "quiet"})
-        self.assertEqual((t.mode, did), ("standby", []))
+        t.dictate()
+        self.assertEqual((t.mode, did), ("listening", []))
 
     def test_an_announced_card_can_be_answered(self):
         t, did = self.awake("standby")
@@ -206,6 +207,7 @@ class Others(Case):
             t.brain.ask = lambda text, how="voice": True
             t.event({"event": "speaking", "text": "Boss, x is done."})
             t.event({"event": "quiet"})
+            t.mode = "standby"
             wake(t)
             t.pending = False
             t.event({"event": "ignored", "text": "x"})

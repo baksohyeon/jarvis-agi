@@ -934,8 +934,8 @@ class Talk:
                 self.said_at = time.time()
             if kind == "ignored" and self.mode == "hearing" and not self.pending and not e.get("text"):
                 self.order(**({"cue": True} if self.muted else {"say": PARDON}))
-            back = self.called_out and not self.card.text
-            self.mode = "thinking" if self.pending else "standby" if back else "listening"
+            self.company = self.company or self.called_out
+            self.mode = "thinking" if self.pending else "listening"
             if kind == "stranger":
                 self.leave_out()
         elif kind == "error":
