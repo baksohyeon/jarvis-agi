@@ -2,13 +2,13 @@
 
 감사 기준: 커밋 `979eb2c` (2026-12-28). 요청 원문: `reports/statemachine-request.md`.
 
-상태 (2026-12-29): 재현한 결함 14건과 실제 사용 중에 드러난 E1, 리뷰에서 나온 F1~F3, 무음 실주행에서 나온 G1~G4를 모두 고쳤다.
+상태 (2026-12-29): 재현한 결함 14건과 실제 사용 중에 드러난 E1, 리뷰에서 나온 F1~F3, 무음 실주행에서 나온 G1~G4, 실제 사용에서 나온 G5를 모두 고쳤다.
 
 확인: `~/.local/share/jarvis-tts/bin/python -W ignore test/statemachine_test.py`
 
 사건 순서 전수 탐색: `/usr/bin/python3 test/statemachine_orders.py 9` (옛 코드는 `JARVIS_BIN=폴더`로 가리킨다)
 
-코드 지문: `026f4488b49e3662`
+코드 지문: `24c318382bcc63ea`
 
 이 파일들이 바뀌면 위 시험이 실패한다. 상태와 전이가 그대로인지 보고, 달라졌으면 문서를 고친 뒤 시험이 알려 주는 새 지문을 적는다.
 
@@ -45,18 +45,21 @@
 | `""` | toggle | `waking` |
 | `waking` | engine `ready` | `standby` |
 | `standby` | 이름이 든 `heard` | `listening` (이름만) 또는 `thinking` |
-| `standby` | `speech`, `ignored`, `stranger`, 이름 없는 `heard` | `standby` (버린다). 다른 사람이 이름을 불렀으면(`stranger`의 `named`) 그렇다고 화면에 알린다 |
+| `standby` | `speech`, `ignored`, `stranger`, 이름 없는 `heard` | `standby` (버린다). 다른 사람이 이름을 불렀으면(`stranger`의 `named`) 구체가 잠깐 어두워진다 |
 | `standby` | 홀로그램 클릭 | `listening` |
 | `standby`, `listening` 등 | `speaking` | `speaking` |
 | `listening`, `thinking`, `speaking` | `speech` | `hearing` |
 | `hearing` | `heard` | `thinking`, 또는 멈춤·동작 명령이면 `listening` |
-| `hearing`, `speaking` | `ignored`, `stranger`, `quiet` | 답을 기다리면(`pending`) `thinking`, 아니면 `listening`. 이때 말을 넘긴 까닭(다른 목소리, 못 알아들음)을 3.5초 보여 준다 |
+| `hearing`, `speaking` | `ignored`, `stranger`, `quiet` | 답을 기다리면(`pending`) `thinking`, 아니면 `listening`. 다른 목소리면 구체가 잠깐 어두워지고, 못 알아들었으면 "Pardon, boss?"라고 한다 |
 | `listening` | 두뇌가 말을 했지만 일이 남음 (`reply`, `more`) | `thinking`, 다시 지켜본다 |
 | `hearing` | 90초 동안 아무 사건 없음 (`tick`) | `standby` |
 | `listening`, `thinking` | 45초 조용함 (`tick`) | `standby` |
 | `listening`, `hearing`, `thinking`, `speaking` | 클릭 | `standby` |
 | 켜진 모든 상태 | 엔진 종료 | `waking`, 10분에 5번을 넘으면 `""` |
 | 켜진 모든 상태 | toggle | `""`. 시작 중이던 엔진은 뜨지 않는다 |
+| `standby`, `listening` 등 켜진 상태 | 글로 쓴 말 (`typed`) | 말로 한 `heard`와 같다. `(typed)`로 두뇌에 간다 |
+| `""` | 글로 쓴 말 | `""` 그대로. 마이크는 켜지지 않고, 답을 기다리는 동안만 홀로그램이 `thinking`으로 보인다(`look`) |
+| 켜진 모든 상태 | `deaf` 켜짐/풀림 | 그대로. `standby`와 `listening`일 때만 홀로그램이 `deaf`로 보인다 |
 | `""` | 엔진의 모든 사건 | `""` (버린다) |
 
 ## 승인 요청 (`bin/jarvis_gate.py`)
@@ -111,7 +114,7 @@
 
 ### 긴 작업
 
-보스의 질문에 두뇌가 아직 일하는 동안(화면에 `esc to interrupt`)에는 `thinking`이 쉬는 상태로 넘어가지 않는다. 진행 알림은 침묵이 12초, 12초, 45초, 그 뒤로는 90초 이어질 때마다 나온다. 그 사이 조용한 동안에는 작은 소리(`cue`)가 4, 6, 9, 14초, 그 뒤로는 20초 간격으로 난다(`test_hint`). `thinking`이고 승인 카드가 없으면 홀로그램에 점 세 개가 보인다.
+보스의 질문에 두뇌가 아직 일하는 동안(화면에 `esc to interrupt`)에는 `thinking`이 쉬는 상태로 넘어가지 않는다. 진행 알림은 침묵이 12초, 12초, 45초, 그 뒤로는 90초 이어질 때마다 나온다. 그 사이 조용한 동안에는 작은 소리(`cue`)가 4, 6, 9, 14초, 그 뒤로는 20초 간격으로 난다(`test_hint`). `thinking`이면 구체가 빨라지며 숨 쉬듯 밝아진다.
 
 ### 홀로그램의 그리기
 
@@ -172,7 +175,7 @@ macOS가 그리기 신호를 끊어도 창과 프로그램은 살아 있어 겉�
 | 번호 | 불변량 | 위반 |
 |---|---|---|
 | N1 | 사용자가 보고 누른 바로 그 질문에만 키가 들어간다 | A1, A2 |
-| N2 | 끄면 마이크도 꺼지고, 다시 켤 때까지 꺼져 있다 | B1 |
+| N2 | 끄면 마이크도 꺼지고, 다시 켤 때까지 꺼져 있다. 주인이 끈 마이크 대신 다른 마이크를 열지 않는다 | B1, G5 |
 | N3 | 엔진과 두뇌는 하나씩이다 | B2, B3, B4 |
 | N5 | 받아들여진 말은 다시 보내거나 놓쳤다고 하지 않는다 | F1, F2 |
 | N4 | 자비스가 하던 일을 사용자 말 없이 멈추지 않는다 | A5 |
@@ -186,7 +189,7 @@ macOS가 그리기 신호를 끊어도 창과 프로그램은 살아 있어 겉�
 | M3 | 시작된 차례는 끝난다 | B5, D1 |
 | M4 | 버린 문장은 조용히 끝난다 | D2 |
 | M5 | 답을 기다리는 동안은 `thinking`으로 보이고 `watch`가 지켜본다 | G1 |
-| M6 | 들은 말을 넘기면 까닭이 보인다 | G2, G3 |
+| M6 | 듣지 못하거나 들은 말을 넘기면 까닭이 보인다 | G2, G3, G5 |
 
 ## 이슈 (영향 순)
 
@@ -249,10 +252,11 @@ macOS가 그리기 신호를 끊어도 창과 프로그램은 살아 있어 겉�
 
 | | 결함 | 증거 | 고침 |
 |---|---|---|---|
-| G1 | 첫마디를 미리 말하면 `pending`이 꺼진다. 두뇌가 일을 계속해도 `listening`으로 보이고, 점과 소리가 없고, `watch`가 끝나 두뇌 창의 승인도 안 보인다 | 실주행: "Let me check, boss." 뒤 12초 동안 표시 없음. 순서 163,942가지 중 1,532가지가 이 상태. 고친 뒤 166,016가지 중 0 | `speak_early`는 `pending`을 끄지 않는다. 끝났는지는 기록(`more`)만 정한다. `reply`가 `listening`을 `thinking`으로 되돌린다 |
-| G2 | 다른 사람 목소리로 판단해 넘겨도 화면에 아무 말이 없다 | 실제 사용 중인 자비스에서 13:46:14, 13:46:19에 `other`로 넘겼지만 화면은 그대로 | "다른 분 목소리로 들려 넘어갔습니다". 쉬는 중에는 이름을 불렀을 때만 |
-| G3 | 주인의 말을 글자로 옮기지 못해도 아무 말이 없다 | 시험 `test_words_not_understood_are_told` | "말씀을 알아듣지 못했습니다" |
+| G1 | 첫마디를 미리 말하면 `pending`이 꺼진다. 두뇌가 일을 계속해도 `listening`으로 보이고, 표시와 소리가 없고, `watch`가 끝나 두뇌 창의 승인도 안 보인다 | 실주행: "Let me check, boss." 뒤 12초 동안 표시 없음. 순서 163,942가지 중 1,532가지가 이 상태. 고친 뒤 166,016가지 중 0 | `speak_early`는 `pending`을 끄지 않는다. 끝났는지는 기록(`more`)만 정한다. `reply`가 `listening`을 `thinking`으로 되돌린다 |
+| G2 | 다른 사람 목소리로 판단해 넘겨도 화면에 아무 말이 없다 | 실제 사용 중인 자비스에서 13:46:14, 13:46:19에 `other`로 넘겼지만 화면은 그대로 | 구체가 잠깐 어두워지며 작아진다. 쉬는 중에는 이름을 불렀을 때만 |
+| G3 | 주인의 말을 글자로 옮기지 못해도 아무 말이 없다 | 시험 `test_words_not_understood_are_told` | "Pardon, boss?"라고 한다 |
 | G4 | Claude Code 받아쓰기 글자가 없으면 말이 끝났는지 보지 않고 0.64초에 끊는다 | 실주행: 1초 쉰 한 문장이 둘로 갈라졌다 | 받아쓰기 글자가 없으면 Whisper 초안으로 판단한다. 초안은 1.4초까지만 기다린다 |
+| G5 | 주인이 마이크 본체를 끄면 다른 마이크를 열려 하고, 실패가 이어지면 말과 자막까지 멈춘다. 까닭은 로그에만 남는다 | 실제 사용: 13:57:42부터 되풀이. 에어팟 마이크 열기는 오류 -10868로 실패해 들은 것은 없다 | 마이크를 바꾸지 않는다. 4.8초 동안 소리가 완전히 0이면 `deaf`: 홀로그램이 어두워진다. 말과 자막은 계속되고, 소리가 들어오면 바로 풀린다 |
 
 ## 멱등성
 

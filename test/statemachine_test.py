@@ -382,11 +382,36 @@ class SoundEngine(unittest.TestCase):
         converse.Detector, converse.Owner = lambda: lambda frame: next(frames), lambda: None
         c.sounds = Sounds()
         try:
-            c.frames(types.SimpleNamespace(read=read), True)
+            c.frames(types.SimpleNamespace(read=read))
         finally:
             for name, value in saved.items():
                 setattr(converse, name, value)
         return len(whole)
+
+    def test_a_muted_microphone_is_told_and_kept(self):
+        converse, np = self.converse, self.converse.np
+        told, tried, saved = [], [], {k: getattr(converse, k) for k in ("Detector", "Owner", "subprocess", "time")}
+        converse.emit = lambda event, **more: told.append((event, more.get("on"))) if event != "level" else None
+        c = converse.Conversation("/nonexistent")
+        quiet, noise = [np.full(converse.FRAME, v, np.int16).tobytes() for v in (0, 40)]
+        sound = iter([noise] * 10 + [quiet] * 400 + [noise] * 10 + [quiet] * 100 + [noise] * 5)
+        device = types.SimpleNamespace(stdin=io.BytesIO(), stdout=types.SimpleNamespace(read=lambda n: next(sound, b"")), stderr=(), wait=lambda: 3, returncode=3,
+                                       kill=lambda: self.fail("a muted microphone is not swapped for another"))
+
+        class Enough(Exception):
+            pass
+
+        def stop(seconds):
+            raise Enough
+        converse.Detector, converse.Owner = lambda: lambda frame: 0, lambda: None
+        converse.subprocess = types.SimpleNamespace(Popen=lambda *a, **k: tried.append(k["env"].get("JARVIS_SKIP_USB")) or device, PIPE=-1)
+        converse.time = types.SimpleNamespace(time=time.time, sleep=stop)
+        try:
+            self.assertRaises(Enough, c.hear)
+        finally:
+            for name, value in saved.items():
+                setattr(converse, name, value)
+        self.assertEqual((told, tried), ([("deaf", True), ("deaf", False)], [None]))
 
     def test_whisper_words_also_decide_when_a_sentence_is_over(self):
         self.assertEqual(self.turns(["모델 터보 말고 그냥", "원래대로 돌리자"], 1.0), 1)
@@ -404,40 +429,93 @@ class Silence(Case):
         t.order = lambda **what: self.said.append(what) or True
         self.later, self.said = [], []
         t.mode = "listening"
-        del self.shown[:]
+        del self.shown[:], self.said[:]
         return t
 
-    def notes_shown(self):
-        return [e["text"] for e in self.shown if e.get("who") == "note"]
+    def passed(self):
+        return sum("pass" in e for e in self.shown)
 
     def test_a_strange_voice_is_seen_to_be_ignored(self):
         t = self.awake()
         for event in ({"event": "speech", "over": False}, {"event": "stranger"}):
             t.event(event)
-        self.assertEqual((t.mode, self.notes_shown()), ("listening", [talk.NOT_THE_OWNER]))
+        self.assertEqual((t.mode, self.passed(), self.said), ("listening", 1, []))
 
     def test_at_rest_only_a_strange_voice_that_calls_him_is_told(self):
-        for named, shown in ((False, []), (True, [talk.NOT_THE_OWNER])):
+        for named, shown in ((False, 0), (True, 1)):
             t = self.awake()
             t.mode = "standby"
             t.event({"event": "stranger", "named": named})
-            self.assertEqual((t.mode, self.notes_shown()), ("standby", shown))
+            self.assertEqual((t.mode, self.passed()), ("standby", shown))
 
     def test_a_strange_voice_does_not_cover_the_owner_s_question(self):
         t = self.awake()
         t.pending = True
         t.event({"event": "stranger"})
-        self.assertEqual((t.mode, self.notes_shown()), ("thinking", []))
+        self.assertEqual((t.mode, self.passed()), ("thinking", 0))
 
     def test_words_not_understood_are_told(self):
         t = self.awake()
         t.event({"event": "speech", "over": False})
         t.event({"event": "ignored", "text": ""})
-        self.assertEqual(self.notes_shown(), [talk.NOT_UNDERSTOOD])
+        self.assertEqual(self.said, [{"say": talk.PARDON}])
         t = self.awake()
         t.mode = "speaking"
         t.event({"event": "ignored", "text": "응"})
-        self.assertEqual(self.notes_shown(), [], "a nod while he speaks is not a question")
+        self.assertEqual(self.said, [], "a nod while he speaks is not a question")
+
+    def test_a_muted_microphone_is_seen(self):
+        t = self.awake()
+        modes = lambda: [e["mode"] for e in self.shown if "mode" in e]
+        t.event({"event": "deaf", "on": True})
+        self.assertEqual((modes()[-1], self.said), ("deaf", []))
+        t.event({"event": "speaking"})
+        self.assertEqual(modes()[-1], "speaking", "he can still speak")
+        t.event({"event": "quiet"})
+        self.assertEqual((t.mode, modes()[-1]), ("listening", "deaf"))
+        t.event({"event": "deaf", "on": False})
+        self.assertEqual(modes()[-1], "listening")
+
+    def typing(self, mode, deaf=False, muted=False):
+        t, asked = self.awake(), []
+        t.mode, t.deaf, t.muted = mode, deaf, muted
+        t.brain.ask = lambda text, kind="voice": asked.append((kind, text)) or True
+        t.brain.take = lambda: None
+        t.behind = lambda work: work() if work.__name__ == "<lambda>" else None
+        del self.shown[:], self.said[:]
+        t.click("type 오늘 회의 몇 개야?")
+        return t, asked
+
+    def test_typed_words_reach_the_brain_in_every_state(self):
+        for mode, deaf in (("standby", False), ("standby", True), ("listening", True), ("", False)):
+            t, asked = self.typing(mode, deaf)
+            self.assertEqual(asked, [("typed", "오늘 회의 몇 개야?")], mode)
+            self.assertTrue(t.pending)
+            self.assertEqual([e["mode"] for e in self.shown if "mode" in e][-1], "thinking")
+            self.assertEqual(bool(t.mode), bool(mode), "typing does not switch the microphone on")
+
+    def test_a_typed_question_is_answered_on_screen_when_the_sound_is_off(self):
+        for mode in ("standby", ""):
+            t, _ = self.typing(mode, muted=True)
+            t.brain.more = False
+            t.reply("Two, boss.\nKO: 두 개입니다, 보스.")
+            self.assertIn({"who": "jarvis", "text": "Two, boss.", "ko": "두 개입니다, 보스."}, self.shown)
+            self.assertFalse(t.pending)
+            self.assertNotEqual([e["mode"] for e in self.shown if "mode" in e][-1], "thinking")
+
+    def test_an_answer_while_switched_off_keeps_him_in_sight(self):
+        t, _ = self.typing("")
+        t.aloud = lambda text: None
+        t.brain.more = False
+        t.pending = False
+        t.speak_up("Two, boss.", "두 개입니다, 보스.")
+        self.assertEqual([e["mode"] for e in self.shown if "mode" in e][-2:], ["speaking", "off"])
+
+    def test_empty_typing_does_nothing(self):
+        t, asked = self.typing("standby")
+        del asked[:]
+        t.click("type   ")
+        self.assertEqual(asked, [])
 
     def test_work_after_the_first_words_still_counts_as_thinking(self):
         t = self.awake()

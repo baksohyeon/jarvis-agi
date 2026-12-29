@@ -17,6 +17,7 @@ FRAME = 512
 START, START_BARGE = 4, 7
 SURE, SURE_BARGE = .5, .7
 DRAFT_FRAMES, END_FRAMES = 9, 20
+MUTED_FRAMES = 150
 QUICK_FRAMES, LONG_FRAMES = 12, 44
 UNFINISHED = re.compile(r"(을|를|는데|은데|인데|하고|이랑|에서|에게|한테|부터|까지|처럼|보다|으로|면서|지만|니까|때문에|라던가|라든가|려고|거나|다가|는|은|의|랑|고|서|면|음|어+|그|저|좀|너무|그냥|이제|근데|그런|그래서|그러면|내가|네가|너가|아니라|and|but|the|a|to|of|for|with|so|um|uh)[,.…\s]*$", re.I)
 FINISHED = re.compile(r"(줘|줘요|주세요|해라|하자|가자|할까|될까|을까|까요|있어|없어|했어|됐어|이야|거야|뭐야|어때|습니다|니다|세요|네요|아요|어요|해요|돼|보내|please|thanks|now)[.!?\s]*$|\?\s*$", re.I)
@@ -335,7 +336,7 @@ class Conversation:
         self.changed = threading.Condition()
         self.hold, self.finished = False, threading.Event()
         self.turn, self.held_at = 0, 0
-        self.trouble, self.deserted = "", False
+        self.trouble, self.deserted, self.deaf = "", False, False
         self.sounds, self.audio = queue.Queue(), None
         self.shape, self.began = [], 0
         self.soft = os.path.join(folder, "cue.wav")
@@ -547,22 +548,17 @@ class Conversation:
                 emit("device", text=line[6:])
 
     def hear(self):
-        failures, skip, plain = 0, {}, {}
+        failures, plain = 0, {}
         while True:
             began = time.time()
             audio = subprocess.Popen([HOME + "/duplex", os.environ.get("JARVIS_MIC", "default")],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     env=dict(os.environ, **skip, **plain))
+                                     env=dict(os.environ, **plain))
             threading.Thread(target=self.device_events, args=(audio,), daemon=True).start()
             with self.changed:
                 self.audio = audio
                 self.changed.notify_all()
-            if self.frames(audio.stdout, bool(skip)):
-                emit("error", text="마이크에서 소리가 전혀 안 들어옵니다. 본체 음소거를 확인해 주세요. 다른 마이크로 바꿉니다")
-                skip = {"JARVIS_SKIP_USB": "1"}
-                audio.kill()
-            else:
-                skip = {}
+            self.frames(audio.stdout)
             with self.changed:
                 self.audio, cut_short = None, self.hold
                 self.hold = False
@@ -578,19 +574,18 @@ class Conversation:
                 self.resume(drop=True)
             time.sleep(DEVICE_WAIT_SECONDS if self.deserted else 1)
 
-    def frames(self, stream, last_resort):
-        turns, sure, speaking, seen, loud, drafted = Turns(), Detector(), "", 0, False, False
+    def frames(self, stream):
+        turns, sure, speaking, seen, silent, drafted = Turns(), Detector(), "", 0, 0, False
         owner, doubted, ended, drafts = Owner(), 0, None, 0
         while True:
             raw = stream.read(FRAME * 2)
             if len(raw) < FRAME * 2:
                 return
             frame = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
-            seen, loud = seen + 1, loud or bool(np.abs(frame).max() > 1e-4)
-            if seen == 150 and not loud:
-                if not last_resort:
-                    return True
-                emit("error", text="마이크에서 아무 소리도 들어오지 않습니다")
+            seen, silent = seen + 1, 0 if np.abs(frame).max() > 1e-4 else silent + 1
+            if (silent == 0) if self.deaf else (silent == MUTED_FRAMES):
+                self.deaf = not self.deaf
+                emit("deaf", on=self.deaf)
             if seen % 2 == 0:
                 at = int((time.time() - self.began) * 16000 / FRAME)
                 own = self.shape[at] if self.now and not self.hold and at < len(self.shape) else 0

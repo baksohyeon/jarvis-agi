@@ -41,6 +41,7 @@ SETTINGS = json.dumps({
     "permissions": {"allow": ["Bash(bin/look:*)", "Bash(bin/lab:*)", "Bash(%s:*)" % LAB]}})
 SEEN_SECONDS = 1
 KOREAN = {
+    "Pardon, boss?": "다시 말씀해 주시겠습니까, 보스?",
     "Do you mean the agent on the card, boss?": "카드에 있는 에이전트 말씀이십니까, 보스?", "Say it once more.": "한 번 더 말씀해 주세요.",
     "Yes, boss?": "네, 보스?", "At your service.": "대령했습니다.", "I'm here, boss.": "여기 있습니다, 보스.", "Go ahead, boss.": "말씀하세요, 보스.",
     "Checking your calendar, boss.": "일정을 확인하고 있습니다.", "Looking through Slack, boss.": "슬랙을 살펴보고 있습니다.", "Checking Jira, boss.": "지라를 확인하고 있습니다.",
@@ -62,8 +63,8 @@ FILLER_SECONDS = 2.2
 PROGRESS = ("Still on it, boss.", "Still digging, boss.", "A little longer, if you please.", "The wheels are still turning, boss.")
 PROGRESS_SECONDS = (12, 12, 45, 90)
 HINT_SECONDS = (4, 6, 9, 14, 20)
-NOT_THE_OWNER = "다른 분 목소리로 들려 넘어갔습니다"
-NOT_UNDERSTOOD = "말씀을 알아듣지 못했습니다"
+PARDON = "Pardon, boss?"
+MUTED_MICROPHONE = "마이크가 꺼져 있습니다. 켜면 다시 듣습니다"
 FOLLOW_SECONDS = 45
 HEARING_SECONDS = 90
 WAKE = re.compile(r"(헤이|저기|야|hey|okay|ok)?[ ,]*((?<![가-힣])|(?<=야))([자차짜쟈챠재제저져][ ]?[비삐피빗뷔]|잡이|짭이)[ ]?[스쓰수쑤즈슈]+(야|님|아|씨)?(?![가-힣])[ ,.!?~]*"
@@ -481,6 +482,7 @@ class Talk:
         self.restarts, self.said_early, self.saying, self.asked = [], "", "", None
         self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes: None
         self.engine = self.resting = None
+        self.deaf = False
         self.turn, self.pending, self.spoke, self.filler, self.filler_at = threading.RLock(), False, False, "", 0
         self.hinted_at, self.hints = 0, 0
         self.stopped, self.quiet_until = False, 0
@@ -493,6 +495,11 @@ class Talk:
         self.other, self.drawing = "", threading.Lock()
         self.card, self.seen, self.answered_at, self.confirming = NO_CARD, 0, 0, 0
 
+    def look(self):
+        if not self.mode:
+            return "thinking" if self.pending else "off"
+        return "deaf" if self.deaf and self.mode in ("standby", "listening") else self.mode
+
     @property
     def mode(self):
         return self._mode
@@ -500,7 +507,7 @@ class Talk:
     @mode.setter
     def mode(self, mode):
         self._mode = mode
-        self.light.show(mode=mode or "off")
+        self.light.show(mode=self.look())
         if (rest := mode in ("", "waking", "standby")) != self.resting and self.order(resting=rest):
             self.resting = rest
 
@@ -566,6 +573,9 @@ class Talk:
                     self.note("승인할 내용이 바뀌어 누르지 않았습니다")
                 self.behind(self.watch)
             return
+        if what == "type":
+            self.behind(lambda: self.typed(ticket))
+            return
         if what != "click":
             self.on_menu(what)
             return
@@ -578,6 +588,25 @@ class Talk:
             self.quiet_until = time.time() + QUIET_SECONDS
             self.mode = "standby"
             self.behind(self.brain.drop)
+
+    def typed(self, text):
+        text = " ".join(text.split())
+        if not text:
+            return
+        self.seen = self.light.ticket if time.time() - self.light.shown_at >= SEEN_SECONDS else 0
+        self.brain.drop()
+        self.order(hush=True)
+        self.quiet_until, self.heard_at = 0, time.time()
+        if self.mode not in ("", "waking"):
+            self.heard(text, "", "typed")
+        elif not self.decided(text):
+            self.pending, self.stopped, self.spoke = True, False, False
+            self.note("나: " + text)
+            self.light.show(who="you", text=text, mode=self.look())
+            if not self.brain.ask(text, "typed"):
+                self.pending = False
+                self.note("말이 전해졌는지 확인하지 못했습니다")
+                self.light.show(who="jarvis", text=LOST, mode=self.look())
 
     def toggle(self):
         with self.power:
@@ -621,7 +650,7 @@ class Talk:
         with self.power:
             if not self.mode:
                 return
-            run, self.engine, self.mode = self.run, None, "waking"
+            run, self.engine, self.deaf, self.mode = self.run, None, False, "waking"
         self.note("음성 엔진이 꺼져서 다시 켭니다")
         self.behind(self.brain.drop)
         time.sleep(1)
@@ -630,7 +659,7 @@ class Talk:
     def stop(self):
         self.pending, self.filler_at = False, 0
         with self.power:
-            engine, self.engine, self.mode, self.run = self.engine, None, "", self.run + 1
+            engine, self.engine, self.deaf, self.mode, self.run = self.engine, None, False, "", self.run + 1
         self.behind(self.brain.drop)
         if engine:
             engine.terminate()
@@ -785,8 +814,12 @@ class Talk:
             shown = re.split(r"(?m)^\s*---+\s*$", text, maxsplit=1)[1:]
             if shown and shown[0].strip():
                 self.light.show(card=shown[0].strip())
+            if said and self.muted:
+                self.light.show(who="jarvis", text=said, ko=ko)
             if said and self.mode in ("", "waking") and not self.muted:
-                threading.Thread(target=self.speak_up, args=(said,), daemon=True).start()
+                threading.Thread(target=self.speak_up, args=(said, ko), daemon=True).start()
+            elif not self.mode:
+                self.light.show(mode=self.look())
             elif self.muted:
                 self.mode = ("thinking" if self.pending else "listening") if self.mode else ""
             elif not said or squash(said) == squash(early) or self.dismissed():
@@ -797,10 +830,10 @@ class Talk:
                 self.note("음성으로 말하지 못했습니다")
                 self.rest()
 
-    def speak_up(self, text):
-        self.light.show(mode="speaking", level=.5, who="jarvis", text=text)
+    def speak_up(self, text, ko=""):
+        self.light.show(mode="speaking", level=.5, who="jarvis", text=text, ko=ko)
         self.aloud(text)
-        self.light.show(mode=self.mode, level=0)
+        self.light.show(mode=self.look(), level=0)
 
     def beat(self):
         self.beat_at = time.time()
@@ -843,6 +876,12 @@ class Talk:
         if kind == "level":
             self.light.show(level=e["v"])
             return
+        if kind == "deaf" and self.mode:
+            self.deaf = e["on"]
+            self.mode = self.mode
+            if self.deaf:
+                self.note(MUTED_MICROPHONE)
+            return
         if kind == "saying":
             self.saying = e["text"]
             self.light.show(who="jarvis", text=e["text"], ko=self.korean.get(e["text"]) or KOREAN.get(e["text"], ""))
@@ -850,7 +889,7 @@ class Talk:
         if not self.mode:
             return
         if kind == "stranger" and not self.pending and (self.mode != "standby" or e.get("named")):
-            self.light.show(who="note", text=NOT_THE_OWNER)
+            self.light.show(**{"pass": True})
         if self.mode == "standby" and kind in ("speech", "ignored", "heard", "stranger"):
             if kind != "heard" or (called(e["text"]) is None and not IRON_MAN.search(e["text"])):
                 return
@@ -865,7 +904,7 @@ class Talk:
             if kind == "quiet":
                 self.said_at = time.time()
             if kind == "ignored" and self.mode == "hearing" and not self.pending and not e.get("text"):
-                self.light.show(who="note", text=NOT_UNDERSTOOD)
+                self.order(**({"cue": True} if self.muted else {"say": PARDON}))
             self.mode = "thinking" if self.pending else "listening"
             if kind == "stranger":
                 self.behind(lambda: (self.brain.drop(), time.sleep(.3), self.brain.dictate()))
@@ -884,7 +923,7 @@ class Talk:
                 self.order(words=text)
             time.sleep(.15)
 
-    def heard(self, text, cut):
+    def heard(self, text, cut, kind="voice"):
         self.filler_at = 0
         if IRON_MAN.search(text):
             self.light.show(flare=True, who="you", text="I AM IRON MAN")
@@ -933,7 +972,7 @@ class Talk:
         self.note("나: " + (better or text))
         if better is not None:
             self.light.show(who="you", text=better or text)
-        if better or better is None and self.brain.ask((("(cut you off at: %s) " % cut[:200]) if cut else "") + text):
+        if better or better is None and self.brain.ask((("(cut you off at: %s) " % cut[:200]) if cut else "") + text, *(("typed",) if kind == "typed" else ())):
             self.said_at = time.time()
             self.filler_at = self.said_at + FILLER_SECONDS
         else:
@@ -1483,9 +1522,9 @@ def test():
     assert notes[-1] == "(cut you off at: The build) 오늘 일정 뭐야" and t.mode == "thinking"
     t.event({"event": "heard", "text": "그만", "cut": ""})
     assert notes[-1] == "interrupt" and t.mode == "listening"
-    t.brain.take = lambda: "디지 마스터"
+    t.brain.take = lambda: "아틀라스 마스터"
     t.event({"event": "heard", "text": "지지이 마스터", "cut": ""})
-    assert notes[-1] == "나: 디지 마스터", "dictation wins and nothing is sent twice"
+    assert notes[-1] == "나: 아틀라스 마스터", "dictation wins and nothing is sent twice"
     t.mode = "standby"
     t.click()
     assert t.mode == "listening"

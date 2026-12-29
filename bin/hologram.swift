@@ -184,7 +184,7 @@ final class State: ObservableObject {
     @Published var shift = 0.0
     @Published var wideShift = 0.0
     @Published var askFull = 40.0
-    var who = "jarvis", textAt = Date.distantPast, cardAt = Date.distantPast, flareAt = Date.distantPast
+    var who = "jarvis", textAt = Date.distantPast, cardAt = Date.distantPast, flareAt = Date.distantPast, passAt = Date.distantPast
     var level: Float = 0, hover = false
 }
 let state = State()
@@ -192,7 +192,7 @@ let state = State()
 final class Renderer: NSObject, MTKViewDelegate {
     let queue: MTLCommandQueue, bodyLook: MTLRenderPipelineState, lineLook: MTLRenderPipelineState, parts: MTLBuffer, count: Int
     let began = Date()
-    var last = Date(), awake: Float = 0, shown: Float = 0, think: Float = 0, spin: Float = 0, inner: Float = 0, hover: Float = 0
+    var last = Date(), awake: Float = 0, shown: Float = 0, think: Float = 0, breath: Float = 0, calm: Float = 0, spin: Float = 0, inner: Float = 0, hover: Float = 0
     var color = SIMD3<Float>(0.25, 0.8, 1), seen: Float = 0, frames = 0
 
     init(_ view: MTKView) throws {
@@ -220,11 +220,11 @@ final class Renderer: NSObject, MTKViewDelegate {
     func draw(in view: MTKView) {
         let now = Date(), dt = Float(min(0.1, now.timeIntervalSince(last)))
         last = now
-        let mode = state.mode, resting = mode == "standby" || mode == "off" || mode.isEmpty
+        let mode = state.mode, resting = mode == "standby" || mode == "off" || mode == "deaf" || mode.isEmpty
         func ease(_ v: inout Float, _ to: Float, _ rate: Float) { v += (to - v) * (1 - exp(-rate * dt)) }
         ease(&awake, resting ? 0 : 1, 4); ease(&shown, state.level, state.level > shown ? 22 : 8)
         ease(&think, mode == "thinking" || mode == "waking" ? 1 : 0, 4); ease(&hover, state.hover ? 1 : 0, 10); ease(&seen, mode.isEmpty ? 0 : 1, 5)
-        let want: SIMD3<Float> = mode == "hearing" ? .init(0.55, 0.95, 1) : mode == "thinking" ? .init(0.3, 0.62, 1) : mode == "off" ? .init(0.10, 0.14, 0.17) : .init(0.2, 0.8, 1)
+        let want: SIMD3<Float> = mode == "hearing" ? .init(0.55, 0.95, 1) : mode == "thinking" ? .init(0.3, 0.62, 1) : mode == "off" || mode == "deaf" ? .init(0.10, 0.14, 0.17) : .init(0.2, 0.8, 1)
         color += (want - color) * (1 - exp(-5 * dt))
         let since = Float(now.timeIntervalSince(state.flareAt)), flare = since < 5 ? exp(-since * 1.5) * min(1, since * 12) : 0
         spin += dt * (0.22 + 0.35 * awake + 1.5 * think + 1.6 * shown + 4 * flare)
@@ -235,7 +235,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         var u = Uniforms()
         u.a = .init(Float(view.bounds.width), Float(view.bounds.height), Float(now.timeIntervalSince(began)), awake)
         u.b = .init(shown * (resting ? 0.3 : 1), flare, think, spin)
-        u.c = .init(color * seen, (52 + 66 * awake) * (0.85 + 0.15 * seen))
+        let gone = Float(now.timeIntervalSince(state.passAt)), away = gone < 1.6 ? sin(.pi * gone / 1.6) : 0
+        breath += dt * 2.6
+        calm += ((mode == "standby" ? 1 : 0) - calm) * (1 - exp(-3 * dt))
+        let swell = think * sin(breath) + 0.7 * calm * sin(Float(now.timeIntervalSince(began)) * 1.3)
+        u.c = .init(color * (seen * (1 - 0.8 * away) * (1 + 0.45 * swell)), (52 + 66 * awake) * (0.85 + 0.15 * seen) * (1 - 0.12 * away) * (1 + 0.035 * swell))
         u.d = .init(inner, hover, scale, 0)
         e.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
         e.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -346,19 +350,6 @@ struct Approval: View {
     }
 }
 
-struct Thinking: View {
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 20)) { time in
-            let t = time.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 7) {
-                ForEach(0..<3, id: \.self) { i in
-                    Circle().fill(ice).frame(width: 6, height: 6).opacity(0.25 + 0.6 * pow(max(0, sin(t * 2.6 - Double(i) * 0.7)), 2))
-                }
-            }
-        }.frame(height: 10)
-    }
-}
-
 struct Words: View {
     @ObservedObject var s = state
     var card: some View {
@@ -375,12 +366,10 @@ struct Words: View {
         if s.tight { subtitle; approval } else { approval; subtitle }
     }
     @ViewBuilder var subtitle: some View {
-        let thinking = s.mode == "thinking" && s.approve.isEmpty
-        if !s.text.isEmpty || thinking {
+        if !s.text.isEmpty {
             VStack(spacing: 5) {
-                if !s.text.isEmpty { Text(s.text).font(.system(size: s.who == "note" ? 15 : 21, weight: .medium)).foregroundStyle(s.who == "note" ? .white.opacity(0.7) : s.who == "you" ? .white : ice) }
+                Text(s.text).font(.system(size: 21, weight: .medium)).foregroundStyle(s.who == "you" ? .white : ice)
                 if !s.ko.isEmpty { Text(s.ko).font(.system(size: 21)).foregroundStyle(.white.opacity(0.95)) }
-                if thinking { Thinking().padding(.top, s.text.isEmpty ? 0 : 4) }
             }
             .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
             .lineLimit(5).multilineTextAlignment(.center)
@@ -424,16 +413,16 @@ final class Grip: NSView {
     }
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
-        for (title, word) in [(state.muted ? "소리 켜기" : "소리 끄기", "mute"), (state.mode == "off" ? "마이크 켜기" : "마이크 끄기", "mic"), ("지난 대화 보기", "log"), ("바탕화면 켜기/끄기", "home"), ("-", ""), ("자비스 종료", "quit")] {
+        for (title, word) in [(state.muted ? "소리 켜기" : "소리 끄기", "mute"), (state.mode == "off" ? "마이크 켜기" : "마이크 끄기", "mic"), ("글로 말하기", "write"), ("지난 대화 보기", "log"), ("바탕화면 켜기/끄기", "home"), ("-", ""), ("자비스 종료", "quit")] {
             let item = title == "-" ? NSMenuItem.separator() : NSMenuItem(title: title, action: #selector(choose), keyEquivalent: "")
             item.representedObject = word; item.target = self; menu.addItem(item)
         }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
-    @objc func choose(_ item: NSMenuItem) { if let w = item.representedObject as? String { if w == "mute" { state.muted.toggle() }; say(w) } }
+    @objc func choose(_ item: NSMenuItem) { if let w = item.representedObject as? String { if w == "write" { writing.open(); return }; if w == "mute" { state.muted.toggle() }; say(w) } }
     override func mouseUp(with event: NSEvent) {
         NSCursor.pop()
-        if moved { remember() } else if overSphere(NSEvent.mouseLocation) { say("click") } else { state.card = "" }
+        if moved { remember() } else if overSphere(NSEvent.mouseLocation) { touched() } else { state.card = "" }
     }
 }
 
@@ -472,9 +461,67 @@ root.addSubview(light)
 root.addSubview(words)
 window.contentView = root
 
+final class Writing: NSPanel, NSTextFieldDelegate {
+    let field = NSTextField()
+    override var canBecomeKey: Bool { true }
+    init() {
+        super.init(contentRect: .init(x: 0, y: 0, width: 380, height: 46), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        isOpaque = false; backgroundColor = .clear; hasShadow = false; hidesOnDeactivate = false; isReleasedWhenClosed = false
+        level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        appearance = NSAppearance(named: .darkAqua)
+        let all = NSRect(x: 0, y: 0, width: 380, height: 46), root = NSView(frame: all)
+        let glass = NSHostingView(rootView: Color.clear.frame(width: 372, height: 42).modifier(Pane(radius: 21, dim: 0.34)))
+        glass.frame = all
+        field.frame = .init(x: 24, y: 11, width: 332, height: 24)
+        field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
+        field.font = .systemFont(ofSize: 17, weight: .medium); field.textColor = .white
+        field.cell?.usesSingleLineMode = true; field.cell?.isScrollable = true
+        field.delegate = self
+        root.addSubview(glass); root.addSubview(field)
+        contentView = root
+    }
+    func open() {
+        let area = window.screen?.visibleFrame ?? .infinite
+        let middle = NSPoint(x: window.frame.midX, y: window.frame.midY), y = middle.y + (state.tight ? -176 : 130)
+        setFrameOrigin(.init(x: min(max(middle.x - 190, area.minX + 8), area.maxX - 388), y: min(max(y, area.minY + 8), area.maxY - 54)))
+        window.addChildWindow(self, ordered: .above)
+        makeKeyAndOrderFront(nil)
+        makeFirstResponder(field)
+    }
+    func away() { window.removeChildWindow(self); orderOut(nil) }
+    override func resignKey() { super.resignKey(); away() }
+    func send() {
+        let words = field.stringValue.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        field.stringValue = ""
+        if !words.isEmpty { say("type " + words) }
+    }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        if command == #selector(NSResponder.insertNewline(_:)) { textView.unmarkText(); send(); return true }
+        if command == #selector(NSResponder.cancelOperation(_:)) { field.stringValue = ""; away(); return true }
+        return false
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let edits: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)), "a": #selector(NSResponder.selectAll(_:))]
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, let key = event.charactersIgnoringModifiers, let edit = edits[key] {
+            return NSApp.sendAction(edit, to: nil, from: self)
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+let writing = Writing()
+func touched() {
+    if writing.isVisible { writing.away(); return }
+    switch state.mode {
+    case "off", "deaf": writing.open()
+    case "standby": say("click"); writing.open()
+    default: say("click")
+    }
+}
+
 func center() -> NSPoint { .init(x: window.frame.midX, y: window.frame.midY) }
 func overSphere(_ p: NSPoint) -> Bool {
-    !state.mode.isEmpty && hypot(p.x - center().x, p.y - center().y) < (state.mode == "standby" || state.mode == "off" ? 74 : 140)
+    !state.mode.isEmpty && hypot(p.x - center().x, p.y - center().y) < (["standby", "off", "deaf"].contains(state.mode) ? 74 : 140)
 }
 func overCard(_ p: NSPoint) -> Bool {
     !state.card.isEmpty && inside(state.cardRect, p)
@@ -555,15 +602,19 @@ DispatchQueue.global().async {
         guard let e = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
         DispatchQueue.main.async {
             if e["flare"] != nil { state.flareAt = Date() }
+            if e["pass"] != nil { state.passAt = Date() }
             if let v = e["level"] as? Double { state.level = Float(max(0, min(1, v))) }
-            if let m = e["mode"] as? String, m != state.mode { state.mode = m }
+            if let m = e["mode"] as? String, m != state.mode {
+                state.mode = m
+                if m == "hearing", writing.isVisible, writing.field.stringValue.isEmpty { writing.away() }
+            }
             if let t = e["text"] as? String {
                 state.who = e["who"] as? String ?? "jarvis"
                 state.text = t
                 state.ko = e["ko"] as? String ?? ""
                 let stamp = Date()
                 state.textAt = stamp
-                DispatchQueue.main.asyncAfter(deadline: .now() + (state.who == "note" ? 3.5 : 6 + Double(t.count) / 12)) { if state.textAt == stamp { state.text = "" } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6 + Double(t.count) / 12) { if state.textAt == stamp { state.text = "" } }
             }
             if let a = e["approve"] as? String { state.approve = a }
             if let n = e["ticket"] as? Int { state.ticket = n }
