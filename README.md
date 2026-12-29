@@ -23,7 +23,7 @@ Your own coding agent is Jarvis's brain. Claude Code is the default and the one 
 | Brain / 두뇌 | Account / 계정 | What it can reach / 닿는 것 | What leaves your Mac / Mac 밖으로 가는 것 |
 |---|---|---|---|
 | Claude Code (default / 기본) | Claude | Commands, files, your connected services / 명령, 파일, 연결된 서비스 | Your voice and text, to Anthropic / 목소리와 글자가 Anthropic으로 |
-| Another agent (experimental / 실험 중) | That agent's, with no apps connected / 그 에이전트의 계정, 연결된 앱 없이 | Talk, timers, opening apps / 대화, 타이머, 앱 열기 | Text only, to that agent's company / 글자만 그 회사로 |
+| Another agent (experimental / 실험 중) | That agent's, with no apps connected / 그 에이전트의 계정, 연결된 앱 없이 | Talk, timers, opening apps, working with agents in Rex / 대화, 타이머, 앱 열기, Rex 에이전트에게 일 맡기기 | Text only, to that agent's company / 글자만 그 회사로 |
 
 ## Good to know / 알아 두세요
 

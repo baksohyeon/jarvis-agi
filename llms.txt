@@ -19,11 +19,12 @@ Memory use was about 9 GB on an M4 Max with 64 GB. Smaller Macs are not measured
 ## Brain
 
 - Claude Code is the default. It has the user's shell, files and connected services.
-- Every other brain is an entry in `brains.json` and is experimental. Tell the user before they choose one. Grok: conversation, a timer and an approval card worked with the real one, in a few silent runs, not yet by voice. Codex: conversation in Korean and English and a timer worked the same way, on a team plan; an approval card is not tried yet. To use one: `bin/brain NAME`, then restart Jarvis. It gets a sign-in of its own, so the user's own agent stays signed in. It runs in a macOS sandbox, cannot read the user's files, and has only Jarvis's own tools: timers and opening apps. It has no calendar, mail or Slack yet, and it does not look around by itself.
+- Every other brain is an entry in `brains.json` and is experimental. Tell the user before they choose one. Grok: conversation, a timer and an approval card worked with the real one, in a few silent runs, not yet by voice. Codex: conversation in Korean and English and a timer worked the same way, on a team plan; an approval card is not tried yet. To use one: `bin/brain NAME`, then restart Jarvis. It gets a sign-in of its own, so the user's own agent stays signed in. It runs in a macOS sandbox, cannot read the user's files, and has only Jarvis's own tools: timers, opening apps and, with the local Rex CLI, other agents in Rex. Those agents run outside the sandbox, and what the brain reads from their screens goes to the brain's company. It has no calendar, mail or Slack yet, and it does not look around by itself.
 - The account must have no apps connected, such as Slack or mail. Those run on that company's servers, where neither the sandbox nor Jarvis's approval reaches. Before the sign-in, tell the user this. If they have only one account, they can disconnect its apps in that account's settings, which also disconnects them for their normal use.
 - At every start Jarvis also checks that the brain's own settings turn connectors off, and refuses to start the brain otherwise. That is a second lock, not a replacement for a clean account.
+- The time, simple timers and the list of Rex agents are answered on this Mac without asking the brain.
 - If the brain reaches for a tool that is not Jarvis's, it is switched off and stays off until the user runs `bin/brain NAME` again. That happens when the call begins, so it limits the damage and does not rule it out.
-- `jarvis-notes.md`, the next meetings, open errands, battery and agent status stay on this Mac. Only if the user wants Jarvis to know them, run `bin/brain NAME --share-notes`, which sends them to that brain's company.
+- `jarvis-notes.md`, the next meetings, open errands, battery and agent status stay on this Mac, except the names and states of Rex agents when the brain looks them up. Only if the user wants Jarvis to know them, run `bin/brain NAME --share-notes`, which sends them to that brain's company.
 - Back to the default: `bin/brain --reset`. What is missing: `bin/brain --check`.
 
 ## Voice
@@ -51,7 +52,7 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - Other looks, and how to design a new one with several agents: `looks/README.md`
 - Another hologram: move the shader and shapes of a file in `looks/` into `bin/hologram.swift`, then run `bin/setup`. Do not run a file in `looks/` in its place, because clicking to approve does not work there.
 - Calendar and mail, with Claude Code only: the user connects them there with `/mcp`.
-- Rex and Orca are optional. With them, Jarvis shows approval requests from other coding agents.
+- Rex and Orca are optional. With them, Jarvis shows approval requests from other coding agents. With the local Rex CLI, a brain other than Claude Code can also list Rex agents, start a new one, send a task to an existing agent whose input is ready, and read its recent output.
 
 ## Problems
 
