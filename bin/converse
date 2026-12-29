@@ -29,6 +29,7 @@ START_REST, SURE_REST = 2, .35
 VOICE_SECONDS = 4
 PRE_ROLL, MAX_FRAMES = 16, 1900
 OWNER_CHECKS, OWNER_CHECK_FRAMES = 8, 12
+EARLY_CHECKS = 3
 GIVE_UP_AFTER, DEVICE_WAIT_SECONDS = 5, 10
 SURE_WORDS, UNSURE = -1, -1.6
 INVENTED = {"감사합니다", "시청해주셔서 감사합니다", "시청해 주셔서 감사합니다", "다음 영상에서 만나요", "구독과 좋아요 부탁드립니다", "MBC 뉴스 이덕영입니다", "Thank you", "Thank you for watching"}
@@ -576,7 +577,7 @@ class Conversation:
 
     def frames(self, stream):
         turns, sure, speaking, seen, silent, drafted = Turns(), Detector(), "", 0, 0, False
-        owner, doubted, ended, drafts = Owner(), 0, None, 0
+        owner, doubted, ended, drafts, early = Owner(), 0, None, 0, 0
         while True:
             raw = stream.read(FRAME * 2)
             if len(raw) < FRAME * 2:
@@ -596,6 +597,8 @@ class Conversation:
                     doubted = 0
                     self.pause()
                     emit("speech", over=True)
+            if early and turns.kept and len(turns.kept) >= PRE_ROLL + OWNER_CHECK_FRAMES * early:
+                early = whose(owner.is_speaking(turns.so_far()), early)
             guess = self.words or (self.guess[1] if drafted and self.guess[0] == drafts else "")
             turns.limit = LONG_FRAMES if drafted and not self.words and self.guess[0] != drafts else patience(guess)
             result = turns.feed(frame, sure(frame), bool(self.now), self.resting)
@@ -609,6 +612,7 @@ class Conversation:
                     print("turn: %.1fs pause, had waited %.1fs after %r" % (time.time() - ended[0], ended[1], ended[2]), file=sys.stderr, flush=True)
                 self.words, ended = "", None
                 doubted = OWNER_CHECKS if speaking else 0
+                early = 0 if doubted or self.resting else 1
                 if not doubted:
                     self.pause()
                     emit("speech", over=False)
@@ -634,7 +638,17 @@ class Conversation:
         os._exit(0)
 
 
+def whose(mine, check, tell=None):
+    if not mine and check < EARLY_CHECKS:
+        return check + 1
+    (tell or emit)("mine" if mine else "other")
+    return 0
+
+
 def test():
+    told = []
+    assert [whose(False, 1, told.append), whose(False, 2, told.append), told] == [2, 3, []] and whose(False, 3, told.append) == 0 and told == ["other"]
+    assert whose(True, 2, told.append) == 0 and told[-1] == "mine"
     f = np.zeros(FRAME, np.float32)
     t = Turns()
     assert [t.feed(f, .9, False) for _ in range(4)] == [None, None, None, "start"]

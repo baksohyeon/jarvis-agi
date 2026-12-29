@@ -4,13 +4,11 @@ import hashlib, json, os, re, shlex, socket, sys, tempfile, threading, time
 SOCKET = os.environ.get("JARVIS_GATE") or os.path.expanduser("~/.local/share/jarvis-tts/gate.sock")
 LICENCE_SECONDS, REQUEST_SECONDS, ANSWER_SECONDS = 300, 1800, 5
 GATED_TOOLS = {
-    "mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Slack__slack_schedule_message",
-    "mcp__claude_ai_Google_Drive__share_file", "mcp__claude_ai_Google_Drive__trash_file",
-    "mcp__claude_ai_Notion__notion-delete-pages", "mcp__claude_ai_Notion__notion-delete-databases",
-    "mcp__bear__trash_note", "mcp__bear__delete_attachment", "mcp__bear__delete_tag"}
+    "slack_send_message", "slack_schedule_message", "share_file", "trash_file", "notion-delete-pages", "notion-delete-databases",
+    "trash_note", "delete_attachment", "delete_tag", "executeDestructive"}
 BREAK, COMMAND_FOLLOWS = re.compile(r"[();<>|&]+"), {
     "then", "do", "else", "elif", "if", "while", "until", "!", "{", "sudo", "env", "xargs", "time", "nohup", "command", "exec", "-exec", "-execdir"}
-RISKY = re.compile(r"\brm\b|\bpush\b|\bsend\b|\bsend-key\b")
+RISKY = re.compile(r"\brm\b|\bpush\b|\bsend\b|\bsend-key\b|\bclean\s+-|\brepo\s+delete\b")
 YES = re.compile(r"((네|응|그래|yes)[\s,]+)?((모두|전부|다|싹 다)\s*)?(승인|허용|허락)\s*(해|해줘|해 줘|해주세요|하세요|할게|할게요|한다|합니다)?|((네|니|너)가\s*)?(그냥\s*)?((모두|전부|다)\s*)?(승인\s*)?(버튼\s*)?눌러\s*(줘|주세요)?|(yes[\s,]+)?(approve|approved|allow)( (it|that|all|the question|the request))?( please)?", re.I)
 NO = re.compile(r"((아니|아니요|no)[\s,]+)?((모두|전부|다)\s*)?(거절|거부|반려|불허)\s*(해|해줘|해 줘|해주세요|하세요|할게|할게요|한다|합니다)?|(no[\s,]+)?(deny|denied|reject)( (it|that|all|the question|the request))?( please)?", re.I)
 ALL = re.compile(r"모두|전부|(^|\s)다\s|\ball\b", re.I)
@@ -58,9 +56,14 @@ def held(words):
         return "-delete" in rest
     if name == "git":
         rest = after_options(rest, ("-C", "-c", "--git-dir", "--work-tree"))
+        if rest[:1] == ["clean"]:
+            flags = "".join(w[1:] for w in rest[1:] if re.fullmatch(r"-[a-zA-Z]+", w))
+            return ("f" in flags or "--force" in rest) and "n" not in flags and "--dry-run" not in rest
         return rest[:1] == ["push"] and any(re.match(r"-[a-zA-Z]*[fd]|--force|--delete|--mirror|--prune|[+:]", w) for w in rest[1:])
     if "--help" in rest:
         return False
+    if name == "gh":
+        return rest[:2] == ["repo", "delete"]
     if name == "orca" and rest[:2] == ["terminal", "send"]:
         texts = [w[7:] for w in rest if w.startswith("--text=")] + [b for a, b in zip(rest, rest[1:]) if a == "--text"]
         return not texts or not all(map(is_words, texts))
@@ -87,7 +90,7 @@ def held_part(command):
 
 
 def gated(tool, given):
-    return tool in GATED_TOOLS or tool == "Bash" and bool(held_part(given.get("command", "")))
+    return tool.startswith("mcp__") and tool.rsplit("__", 1)[-1] in GATED_TOOLS or tool == "Bash" and bool(held_part(given.get("command", "")))
 
 
 def verdict(text):
@@ -212,12 +215,20 @@ def test():
     morning = 'S=$(orca terminal read --terminal $T); if true; then orca terminal send --terminal $T --enter; fi'
     for command in (morning, "git push --force", "git -C x push origin +main", "git push origin :old", "rm -rf x", 'orca terminal send --terminal t --text "1"',
                     'orca terminal send --text "$X" --terminal t', "rex send-key -b x enter", "rm \\\n -rf build", "rm 'R&D' -r", "git -C 'R&D' push -f", "bash -c 'rm -r x'", 'echo "$(rm -r x)"', "find . -name x -exec rm -r {} +",
-                    "ls | xargs rm -rf", "find build -delete", "X=1 rm -r x", "sudo rm -r x", "echo it's; rm -r x", "rm -f -r x", "cd a && rm --recursive b", "rex send -b x 1", "nc -U gate.sock"):
+                    "ls | xargs rm -rf", "find build -delete", "X=1 rm -r x", "sudo rm -r x", "echo it's; rm -r x", "rm -f -r x", "cd a && rm --recursive b", "rex send -b x 1", "nc -U gate.sock",
+                    "git clean -fdx", "git -C x clean -d --force", "gh repo delete me/x --yes", "cd a && gh repo delete", "echo it's; git clean -fd", "echo it's; gh repo delete me/x"):
         assert gated("Bash", {"command": command}), command
     for command in ("git push", "git -C x push origin main", 'orca terminal send --terminal t --text "오늘 출근했습니다" --enter',
                     "orca terminal send --help", "git stash push", "git commit -m 'fix push -f'", "git log --grep=push", "git rm -r --cached dist", "echo rm -r x",
-                    "rex split --json -- claude 'fix the send button'", "orca worktree create --prompt 'then send 1'", "cat send.lua", "git push -u origin main", "rex send -b x 'please check the tests'", "git status", "orca terminal read --terminal x", "rm one.txt", "rex capture -b x", "ls -r"):
+                    "rex split --json -- claude 'fix the send button'", "orca worktree create --prompt 'then send 1'", "cat send.lua", "git push -u origin main", "rex send -b x 'please check the tests'", "git status", "orca terminal read --terminal x", "rm one.txt", "rex capture -b x", "ls -r",
+                    "git clean -n", "git clean -ndf", "git clean --dry-run -f", "gh repo view me/x", "gh repo delete --help", "gh pr create --title 'repo delete'", "echo it's clean"):
         assert not gated("Bash", {"command": command}), command
+    for server in ("claude_ai_Slack", "plugin_engineering_slack", "my__slack"):
+        assert gated("mcp__%s__slack_send_message" % server, {}), server
+        assert not gated("mcp__%s__slack_send_message_draft" % server, {}) and not gated("mcp__%s__slack_read_channel" % server, {}), server
+    for tool in ("plugin_engineering_notion__notion-delete-pages", "claude_ai_Google_Drive__trash_file", "bear__trash_note", "atlassian__executeDestructive"):
+        assert gated("mcp__" + tool, {}), tool
+    assert not gated("mcp__atlassian__executeRead", {}) and not gated("trash_file", {})
     for words, wanted in (("승인.", "approve"), ("모두 승인", "approve"), ("자비스, 승인해 줘", "approve"), ("Approve it.", "approve"), ("거절해", "deny"),
                           ("승인 대기가 뭐야?", None), ("무슨 허용?", None), ("승인?", None), ("승인했어", None), ("승인했어?", None), ("Approve all?", None), ("네, 승인", "approve"), ("니가 눌러", "approve"), ("네가 승인 버튼 눌러.", "approve"), ("누르지 마", None), ("뭘 눌러?", None), ("승인하세요", "approve"), ("Yes, approve", "approve"), ("승인하지 마", None), ("그거 승인된 거야?", None), ("응", None)):
         assert verdict(words) == wanted, words

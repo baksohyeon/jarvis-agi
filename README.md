@@ -25,12 +25,12 @@ Apple 칩 Mac과 Claude 계정만 있으면 나머지는 에이전트가 합니�
   대화는 이 Mac의 위 파일에 글로 남습니다.
 - It is not a sandbox. It runs commands and uses your connected services by itself, in Claude Code's auto mode, and may change or delete things without asking.
   격리된 환경이 아닙니다. Claude Code의 auto 모드로 명령과 연결된 서비스를 직접 쓰고, 묻지 않고 바꾸거나 지울 수도 있습니다.
-- A short list always waits for your approval by voice or click, such as `rm -r`, forced pushes, and some Slack, Google Drive, Notion and Bear actions. Plain `rm FILE`, scripts, and the same service connected under another name are not on it. The list is in `bin/jarvis_gate.py`.
-  `rm -r`, 강제 push, 일부 Slack·Google Drive·Notion·Bear 작업처럼 정해 둔 몇 가지만 말이나 클릭으로 승인할 때까지 기다립니다. `rm 파일`, 스크립트, 다른 이름으로 연결한 같은 서비스는 막지 않습니다.
+- A short list always waits for your approval by voice or click, such as `rm -r`, forced pushes, and some Slack, Google Drive, Notion and Bear actions. Plain `rm FILE`, scripts and sending mail are not on it. The list is in `bin/jarvis_gate.py`.
+  `rm -r`, 강제 push, 일부 Slack·Google Drive·Notion·Bear 작업처럼 정해 둔 몇 가지만 말이나 클릭으로 승인할 때까지 기다립니다. `rm 파일`, 스크립트, 메일 보내기는 막지 않습니다.
 - Your own Claude Code settings, including deny rules and hooks, are not loaded.
   내 Claude Code 설정에 둔 거절 규칙과 훅은 적용되지 않습니다.
-- Enrol your voice. Until you do, anyone it hears can give orders and may approve them.
-  목소리를 등록하세요. 등록하기 전에는 누구의 말이든 따르고, 승인으로 받아들일 수도 있습니다.
+- Enrol your voice. Until you do, anyone it hears can give orders, and approval works only by click or typing.
+  목소리를 등록하세요. 등록하기 전에는 누구의 말이든 따르고, 승인은 클릭이나 글로만 받습니다.
 
 ## Licence
 

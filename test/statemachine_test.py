@@ -72,6 +72,7 @@ class Case(unittest.TestCase):
 
     def talk(self):
         t = talk.Talk(self.notes.append)
+        t.knows_owner = True
         t.brain.drop = t.brain.dictate = t.brain.interrupt = lambda: None
         t.brain.early, t.brain.alive, t.brain.question, t.brain.open = lambda: "", lambda: True, lambda: None, lambda: None
         t.events, t.beat = lambda engine: None, lambda: None
@@ -153,6 +154,85 @@ class Approvals(Case):
         for screen in ("⏺ Hi\n❯ ▂\n", "⏺ Hi\n❯ 오늘 일정\n────\n  ● REC · tap to send\n", "❯ ▂"):
             term.screen = screen
             self.assertTrue(b.dictating(), screen)
+
+
+class Others(Case):
+    def awake(self, mode="listening"):
+        t, did = self.talk(), []
+        t.behind = lambda work: work()
+        t.captions = t.watch = lambda: None
+        t.order = lambda **what: True
+        t.brain.forget, t.brain.dictate = lambda: did.append("forget"), lambda: did.append("dictate")
+        t.mode, t.heard_at = mode, time.time() - 10
+        return t, did
+
+    def test_an_announcement_does_not_wake_him(self):
+        t, did = self.awake("standby")
+        t.event({"event": "speaking", "text": "Boss, x is done."})
+        t.event({"event": "quiet"})
+        self.assertEqual((t.mode, did), ("standby", []))
+
+    def test_an_announced_card_can_be_answered(self):
+        t, did = self.awake("standby")
+        t.card = talk.Card("request", "rm -r build")
+        t.event({"event": "speaking", "text": "Boss, x is waiting for you."})
+        t.event({"event": "quiet"})
+        self.assertEqual((t.mode, did), ("listening", []))
+
+    def test_another_voice_ends_dictation_and_does_not_keep_him_awake(self):
+        t, did = self.awake()
+        before = t.heard_at
+        for event in ({"event": "speech", "over": False}, {"event": "other"}, {"event": "stranger"}):
+            t.event(event)
+        self.assertEqual((set(did), t.heard_at, t.mode), ({"forget"}, before, "listening"))
+        t.dictate()
+        self.assertNotIn("dictate", did)
+
+    def test_his_name_brings_dictation_back(self):
+        t, did = self.awake("standby")
+        t.company = True
+        t.event({"event": "heard", "text": "자비스", "cut": ""})
+        self.assertEqual(did, ["dictate"])
+
+    def test_his_name_brings_dictation_back_while_awake(self):
+        t, did = self.awake()
+        t.company = True
+        t.event({"event": "heard", "text": "자비스", "cut": ""})
+        self.assertEqual(did, ["dictate"])
+
+    def test_words_are_shown_only_when_the_voice_is_known(self):
+        t, did = self.awake()
+        t.event({"event": "speech", "over": False})
+        self.assertFalse(t.sure)
+        t.event({"event": "mine"})
+        self.assertTrue(t.sure)
+
+
+class UnknownVoice(Case):
+    def asked(self, text, how="voice", known=False):
+        t, pressed = self.talk(), []
+        t.knows_owner, t.mode, t.order, t.click = known, "listening", lambda **what: True, pressed.append
+        t.card = talk.Card("request", "rm -r build")
+        t.light.ticket = t.seen = 7
+        self.assertTrue(t.decided(text, how == "typed"))
+        return pressed
+
+    def test_a_spoken_approval_from_an_unknown_voice_is_refused(self):
+        self.assertEqual(self.asked("승인"), [])
+
+    def test_a_refusal_counts_from_anyone(self):
+        self.assertEqual(self.asked("거절"), ["deny 7"])
+
+    def test_typing_or_a_known_voice_approves(self):
+        self.assertEqual(self.asked("승인", "typed"), ["approve 7"])
+        self.assertEqual(self.asked("승인", known=True), ["approve 7"])
+
+    def test_a_voice_is_known_only_with_both_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("owner.npy", "speaker.onnx"):
+                self.assertFalse(talk.enrolled(folder))
+                open(os.path.join(folder, name), "w").close()
+            self.assertTrue(talk.enrolled(folder))
 
 
 class Lifecycle(Case):

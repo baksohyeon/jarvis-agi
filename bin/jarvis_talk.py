@@ -53,7 +53,9 @@ KOREAN = {
     "Still on it, boss.": "아직 처리 중입니다, 보스.", "Still digging, boss.": "아직 파고드는 중입니다, 보스.",
     "A little longer, if you please.": "조금만 더 시간을 주십시오.", "The wheels are still turning, boss.": "바퀴는 아직 돌아가고 있습니다, 보스.",
 }
+STRANGER = "I do not know your voice yet, boss. Please click to approve."
 LOST = "I may have missed that, boss."
+KOREAN[STRANGER] = "아직 보스 목소리를 모릅니다. 승인은 눌러 주세요."
 KOREAN[LOST] = "방금 말씀을 놓쳤을 수 있습니다, 보스."
 BRIDGES = (("calendar", "Checking your calendar, boss."), ("Slack", "Looking through Slack, boss."), ("Atlassian", "Checking Jira, boss."),
            ("Notion", "Looking in Notion, boss."), ("Web", "Searching the web, boss."), ("", "One moment, boss."))
@@ -319,6 +321,12 @@ class Brain:
             if self.alive() and self.dictating():
                 tmux("send-keys", "-t", self.block, "Escape", check=False)
 
+    def forget(self):
+        with self.hands:
+            self.drop()
+            if self.alive() and not self.waiting() and self.until(self.prompt, .5):
+                tmux("send-keys", "-t", self.block, "C-u")
+
     def take(self):
         with self.hands:
             if not self.recording:
@@ -418,6 +426,10 @@ class Brain:
         return quiet
 
 
+def enrolled(folder=os.path.dirname(HOLOGRAM)):
+    return all(os.path.exists(os.path.join(folder, name)) for name in ("owner.npy", "speaker.onnx"))
+
+
 def open_log():
     if os.path.exists(LOG) and os.path.getsize(LOG) > MAX_LOG_BYTES:
         os.replace(LOG, LOG + ".old")
@@ -481,7 +493,8 @@ class Talk:
         self.restarts, self.said_early, self.saying, self.asked = [], "", "", None
         self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes: None
         self.engine = self.resting = None
-        self.deaf = False
+        self.deaf = self.knows_owner = self.company = self.sure = self.called_out = False
+        self.before_speech = 0
         self.turn, self.pending, self.spoke, self.filler, self.filler_at = threading.RLock(), False, False, "", 0
         self.hinted_at, self.hints = 0, 0
         self.stopped, self.quiet_until = False, 0
@@ -534,13 +547,18 @@ class Talk:
             self.note("승인 결과를 두뇌에 전하지 못했습니다")
         self.watch()
 
-    def decided(self, text):
+    def decided(self, text, typed=False):
         choice, card, ticket = jarvis_gate.verdict(text), self.card, self.light.ticket
         if not choice or not card.text or ticket != self.seen:
             return False
         self.note("나: " + text)
         self.brain.drop()
-        if card.source == "agent" and self.answered_at > self.light.shown_at and self.confirming != ticket and "눌러" not in text:
+        if choice == "approve" and not (typed or self.knows_owner):
+            self.note("등록된 목소리가 없어 말로 한 승인은 받지 않습니다")
+            self.light.show(who="jarvis", text=STRANGER, ko=KOREAN[STRANGER])
+            if not self.muted:
+                self.order(say=STRANGER)
+        elif card.source == "agent" and self.answered_at > self.light.shown_at and self.confirming != ticket and "눌러" not in text:
             self.confirming = ticket
             self.note("카드에 있는 에이전트를 승인할지 한 번 더 묻습니다")
             if not self.muted:
@@ -581,7 +599,7 @@ class Talk:
         self.pending, self.stopped, self.filler_at = False, True, 0
         if self.mode == "standby":
             self.mode, self.heard_at, self.quiet_until = "listening", time.time(), 0
-            self.behind(self.brain.dictate)
+            self.behind(self.dictate)
         elif self.mode in ("listening", "hearing", "thinking", "speaking"):
             self.order(hush=True)
             self.quiet_until = time.time() + QUIET_SECONDS
@@ -598,7 +616,7 @@ class Talk:
         self.quiet_until, self.heard_at = 0, time.time()
         if self.mode not in ("", "waking"):
             self.heard(text, "", "typed")
-        elif not self.decided(text):
+        elif not self.decided(text, True):
             self.pending, self.stopped, self.spoke = True, False, False
             self.note("나: " + text)
             self.light.show(who="you", text=text, mode=self.look())
@@ -634,7 +652,7 @@ class Talk:
         with open_log() as log, self.power:
             if run != self.run or self.engine:
                 return False
-            self.heard_at, self.resting = time.time(), None
+            self.heard_at, self.resting, self.knows_owner = time.time(), None, enrolled()
             self.engine = subprocess.Popen([CONVERSE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
             threading.Thread(target=self.events, args=(self.engine,), daemon=True).start()
             return True
@@ -892,7 +910,16 @@ class Talk:
         if self.mode == "standby" and kind in ("speech", "ignored", "heard", "stranger"):
             if kind != "heard" or (called(e["text"]) is None and not IRON_MAN.search(e["text"])):
                 return
-        self.heard_at = time.time()
+        if kind in ("mine", "other"):
+            self.sure = kind == "mine"
+            if kind == "other" and self.mode == "hearing":
+                self.leave_out()
+            return
+        if self.mode == "standby":
+            self.called_out, self.company = kind == "speaking", False
+        if kind == "speech":
+            self.before_speech, self.sure = self.heard_at, bool(e.get("over"))
+        self.heard_at = time.time() if kind != "stranger" else self.before_speech
         if kind == "ready":
             self.mode = "standby"
         elif kind in ("speech", "speaking"):
@@ -904,18 +931,29 @@ class Talk:
                 self.said_at = time.time()
             if kind == "ignored" and self.mode == "hearing" and not self.pending and not e.get("text"):
                 self.order(**({"cue": True} if self.muted else {"say": PARDON}))
-            self.mode = "thinking" if self.pending else "listening"
+            back = self.called_out and not self.card.text
+            self.mode = "thinking" if self.pending else "standby" if back else "listening"
             if kind == "stranger":
-                self.behind(lambda: (self.brain.drop(), time.sleep(.3), self.brain.dictate()))
+                self.leave_out()
         elif kind == "error":
             self.note(e["text"])
         elif kind == "heard":
+            self.called_out = False
+            self.company = self.company and called(e["text"]) is None
             self.heard(e["text"], e["cut"])
+
+    def leave_out(self):
+        self.company = True
+        self.behind(self.brain.forget)
+
+    def dictate(self):
+        if not self.company:
+            self.brain.dictate()
 
     def captions(self):
         shown = ""
         while self.mode == "hearing":
-            text = self.brain.hearing()
+            text = self.brain.hearing() if self.sure else ""
             if text and text != shown and self.mode == "hearing":
                 self.light.show(who="you", text=text)
                 shown = text
@@ -933,11 +971,11 @@ class Talk:
             answer = random.choice(("Yes, boss?", "At your service.", "I'm here, boss.", "Go ahead, boss."))
             self.note("JARVIS: " + answer)
             self.order(**({"say": answer} if not self.muted else {}))
-            self.behind(self.brain.dictate)
+            self.behind(self.dictate)
             return
         self.light.show(who="you", text=text)
-        if self.decided(asked or text):
-            self.behind(self.brain.dictate)
+        if self.decided(asked or text, kind == "typed"):
+            self.behind(self.dictate)
             return
         self.mode = "listening"
         if STOP.match((asked or text).strip()):
@@ -946,13 +984,13 @@ class Talk:
             self.note("나: " + text)
             self.brain.drop()
             self.brain.interrupt()
-            self.behind(self.brain.dictate)
+            self.behind(self.dictate)
             return
         order = gesture(text)
         if order and lab(order):
             self.note("나: " + text)
             self.brain.drop()
-            self.behind(self.brain.dictate)
+            self.behind(self.dictate)
             return
         sent = self.brain.recording and len(self.brain.typed) > self.brain.mark
         if not sent:
@@ -976,12 +1014,13 @@ class Talk:
                 self.order(say="One of my own approvals is still open, boss. Say approve or deny." if waiting else LOST)
             elif self.mode:
                 self.mode = "listening"
-        self.behind(self.brain.dictate)
+        self.behind(self.dictate)
 
 
 def quiet_talk():
     said, notes = [], []
     t = Talk(notes.append)
+    t.knows_owner = True
     t.light.show = lambda **what: None
     t.order = lambda **what: "resting" in what or said.append(what.get("say", what)) or True
     t.behind = lambda work: None
@@ -1501,6 +1540,7 @@ def test():
     assert bridge(use("Bash")) == "One moment, boss." and bridge(use("ToolSearch")) is None and bridge({"type": "user"}) is None
     notes = []
     t = Talk(notes.append)
+    t.knows_owner = True
     t.light.show = lambda **what: None
     t.brain.ask = lambda text: notes.append(text) or True
     t.brain.interrupt = lambda: notes.append("interrupt")
