@@ -65,6 +65,7 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 
 ## Changing the code
 
+- Write pull requests, issues, review comments and `README.md` in English and Korean side by side: the English line first, the same thing in Korean right under it. Do this even if the user wrote to you in one language. Titles, commit messages and code stay in English. Follow `CONTRIBUTING.md` and fill in the templates in `.github`.
 - Write code without comments.
 - Run `bin/jarvis --test`, `bin/converse --test`, `python3 bin/jarvis_gate.py --test`, `test/types` and `~/.local/share/jarvis-tts/bin/python test/statemachine_test.py`.
 - `reports/statemachine.md` describes the states. Its fingerprint must match the code, and a test checks that.

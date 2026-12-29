@@ -54,8 +54,8 @@ Three other designs, and how to have your agent draw new ones: [looks](looks/REA
 
 ## Contributing / 기여하기
 
-Bugs, ideas and pull requests are welcome in English or Korean: [CONTRIBUTING](CONTRIBUTING.md)
-버그, 제안, PR 모두 환영합니다. 한국어로 써도 됩니다.
+Bugs, ideas and pull requests are welcome, written in English and Korean side by side: [CONTRIBUTING](CONTRIBUTING.md)
+버그, 제안, PR 모두 환영합니다. 한영 병기로 써 주세요.
 
 ## Licence
 

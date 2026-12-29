@@ -2,6 +2,11 @@ name: Idea / 제안
 description: Something Jarvis could do / 자비스가 했으면 하는 것
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Please write in English and Korean side by side. Your agent can translate.
+        한영 병기로 써 주세요. 번역은 에이전트에게 맡겨도 됩니다.
   - type: textarea
     id: want
     attributes:
