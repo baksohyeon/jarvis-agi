@@ -62,6 +62,15 @@ class AtTheDesk(unittest.TestCase):
         for text in ("", "[]", "{", "1", '{"id":1}', '{"id":1,"method":"other"}'):
             self.assertIn("error", self.desk.hear(text), text)
 
+    def test_secrets_on_an_agents_screen_are_masked_and_the_rest_is_kept(self):
+        fake = "abcd1234" * 4
+        for line in ("Authorization: Bearer " + fake, "GITHUB_TOKEN=gh" + "p_" + fake, "AWS_SECRET_ACCESS_KEY=" + fake,
+                     "using s" + "k-proj-" + fake, '"password": "' + fake + '"', "api key: " + fake):
+            self.assertNotIn(fake, jarvis_rex.masked(line), line)
+            self.assertIn("[redacted]", jarvis_rex.masked(line), line)
+        plain = "Used 1200 tokens: 900 in\nPassword:\nAll 61 tests passed in task-list-for-the-new-release-notes"
+        self.assertEqual(jarvis_rex.masked(plain), plain)
+
     def test_only_the_listed_tools_skip_reconfirmation(self):
         self.assertEqual({t.name for t in desk.tools(print) if not t.asks},
                          {"timer", "open_app", "rex_list", "rex_read", "rex_start", "rex_send"})

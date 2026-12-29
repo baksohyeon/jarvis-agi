@@ -43,5 +43,6 @@ def answer(request, call, now=time.localtime):
         names = {"working": "작업 중", "idle": "대기", "done": "완료", "blocked": "확인 대기"}
         panel = "\n".join(f"- {entry['session']} · {entry.get('label') or entry['agent']} · {entry['agent']} · "
                           f"{names.get(entry['state'], entry['state'])}" for entry in entries)
-        return f"I found {len(entries)} Rex agents, boss.\nKO: Rex 에이전트 {len(entries)}개를 찾았습니다, 보스.\n---\n{panel}"
+        plural = "" if len(entries) == 1 else "s"
+        return f"I found {len(entries)} Rex agent{plural}, boss.\nKO: Rex 에이전트 {len(entries)}개를 찾았습니다, 보스.\n---\n{panel}"
     return None
