@@ -52,6 +52,11 @@ The sphere shows what is going on. With your calendar connected, a ring closes d
 Three other designs, and how to have your agent draw new ones: [looks](looks/README.md)
 다른 시안 세 개와, 에이전트에게 새 시안을 맡기는 방법이 있습니다.
 
+## Contributing / 기여하기
+
+Bugs, ideas and pull requests are welcome in English or Korean: [CONTRIBUTING](CONTRIBUTING.md)
+버그, 제안, PR 모두 환영합니다. 한국어로 써도 됩니다.
+
 ## Licence
 
 [GPL-3.0](LICENSE). The default voice is downloaded from [jgkawell/jarvis](https://huggingface.co/jgkawell/jarvis), which is published under MIT. That licence covers the files, not the actor's voice or the character, so use another voice for anything public or commercial. This is a personal fan project, not connected with Marvel or Disney.

@@ -1,0 +1,38 @@
+name: Bug / 버그
+description: Something does not work / 무언가 안 될 때
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened / 무슨 일이 있었나요
+      description: What you said or did, what you expected, and what Jarvis did. / 무엇을 말하거나 했고, 무엇을 기대했고, 자비스가 어떻게 했는지 적어 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to see it again / 다시 일어나게 하는 방법
+      placeholder: |
+        1.
+        2.
+  - type: input
+    id: mac
+    attributes:
+      label: Mac and macOS / 맥과 macOS
+      placeholder: M4 Air, macOS 27.2
+    validations:
+      required: true
+  - type: input
+    id: brain
+    attributes:
+      label: Brain and version / 두뇌와 버전
+      placeholder: Codex 0.180.0
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log / 로그
+      description: The last lines of ~/Library/Logs/jarvis.log help. Remove keys and private talk first, because this page is public. / ~/Library/Logs/jarvis.log의 마지막 몇 줄이 도움이 됩니다. 이 글은 공개되니 키와 사적인 대화는 먼저 지워 주세요.
+      render: text

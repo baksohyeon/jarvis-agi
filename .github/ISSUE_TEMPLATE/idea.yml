@@ -1,0 +1,15 @@
+name: Idea / 제안
+description: Something Jarvis could do / 자비스가 했으면 하는 것
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What you want to do / 하고 싶은 것
+      description: The situation helps more than the solution. / 해결책보다 어떤 상황인지가 더 도움이 됩니다.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How it could work / 이렇게 되면 좋겠어요
