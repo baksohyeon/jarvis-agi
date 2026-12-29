@@ -457,7 +457,7 @@ NO_CARD = Card("", "")
 class Light:
     def __init__(self, on_click=lambda what: None):
         self.process, self.lock, self.on_click = None, threading.Lock(), on_click
-        self.approving, self.shown_at, self.ticket, self.mode = "", 0, 0, "off"
+        self.approving, self.shown_at, self.ticket, self.mode, self.world = "", 0, 0, "off", {}
 
     def clicks(self, process):
         for line in process.stdout:
@@ -470,11 +470,16 @@ class Light:
                     self.approving, self.shown_at, self.ticket = what["approve"], time.time(), self.ticket + 1
                 what["ticket"] = self.ticket
             self.mode = what.get("mode", self.mode)
+            if what.get("world", self.world) == self.world:
+                what.pop("world", None)
+            self.world = what.get("world", self.world)
+            if not what:
+                return
             try:
                 if not self.process or self.process.poll() is not None:
                     if self.mode == "off" and not self.approving:
                         return
-                    what = dict({"approve": self.approving, "ticket": self.ticket, "mode": self.mode}, **what)
+                    what = dict({"approve": self.approving, "ticket": self.ticket, "mode": self.mode, "world": self.world}, **what)
                     self.process = subprocess.Popen([HOLOGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                     stderr=None, text=True, bufsize=1)
                     threading.Thread(target=self.clicks, args=(self.process,), daemon=True).start()

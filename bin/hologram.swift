@@ -112,6 +112,29 @@ fragment float4 body(B in [[stage_in]], constant U& u [[buffer(1)]]) {
     float dark = 0.80 * (1 - smoothstep(0.55, min(1.75, edge), r));
     return float4(light * mix(0.8, 1.0, u.a.w) * (1 - smoothstep(edge * 0.85, edge, r)), dark);
 }
+struct Mote { float4 at, color; };
+struct M { float4 at [[position]]; float2 uv; float4 color; };
+vertex M motes(uint v [[vertex_id]], uint i [[instance_id]], constant Mote* all [[buffer(0)]], constant U& u [[buffer(1)]]) {
+    constant Mote& m = all[i];
+    float eye = 3.7, f = eye / (eye - m.at.z);
+    float2 c = float2(v & 1, v >> 1) * 2 - 1;
+    float front = m.at.z < 0 ? smoothstep(0.55, 1.05, length(m.at.xy)) : 1;
+    float light = m.color.a * mix(0.12, 1.0, front) * mix(0.55, 1.0, smoothstep(-1.4, 1.0, m.at.z));
+    return { float4((m.at.xy * f * u.c.w + c * m.at.w * f) / (u.a.xy * 0.5), 0, 1), c, float4(m.color.rgb, light) };
+}
+fragment float4 mote(M in [[stage_in]]) {
+    float d = length(in.uv), core = exp(-d * d * 26), halo = exp(-d * 4.6) * (1 - smoothstep(0.8, 1.0, d));
+    float gold = 1 - smoothstep(0.4, 0.6, in.color.b);
+    float3 light = mix(float3(0.9), in.color.rgb, gold) * core + in.color.rgb * (core * (1 - gold) + halo * 0.62);
+    return float4(light, min(1.0, core + halo * mix(1.5, 1.0, gold))) * in.color.a;
+}
+fragment float4 arc(B in [[stage_in]], constant U& u [[buffer(1)]], constant float2& a [[buffer(2)]]) {
+    float r = length(in.p), turn = fract(atan2(in.p.x, in.p.y) / 6.2831853 + 1.0), far = (r - 1.64) * u.c.w;
+    float line = exp(-far * far * 0.72), soft = exp(-far * far * 0.026) * 0.16;
+    float on = 1 - smoothstep(a.x - 0.002, a.x + 0.002, turn), head = exp(-pow((turn - a.x) * 90, 2.0));
+    float trail = mix(0.22, 1.0, smoothstep(a.x - 0.45, a.x, turn));
+    return float4((float3(0.62, 0.9, 1) * (line + soft) * on * trail + float3(0.95, 1, 1) * head * line * 1.6) * a.y, min(1.0, (line + soft * 3) * on * trail + head * line) * a.y);
+}
 """
 
 struct Uniforms { var a = SIMD4<Float>(), b = SIMD4<Float>(), c = SIMD4<Float>(), d = SIMD4<Float>() }
@@ -167,6 +190,60 @@ func anatomy() -> [Line] {
     return all
 }
 
+enum Work: String, CaseIterable { case working, watching, blocked, resident, serving }
+struct Mote { var at: SIMD4<Float>, color: SIMD4<Float> }
+let HOUR: TimeInterval = 3600, MOTES = 1200, TRAIL = 40
+
+func chance(_ seed: UInt32, _ n: UInt32) -> Float {
+    var x = seed &+ n &* 0x9E37_79B9
+    x = (x ^ (x >> 16)) &* 0x45D9_F3B5; x = (x ^ (x >> 16)) &* 0x45D9_F3B5
+    return Float((x ^ (x >> 16)) & 0xFFFF) / 65535
+}
+
+struct Body {
+    let seed: UInt32
+    var work: Work, gone = false
+    var phase: Float, light: Float = 0, faint: Float = 0, wait: Float = 0, slot: Float = 0, busy: Float = 0, dive: Float = 0
+
+    init(_ seed: UInt32, _ work: Work) { self.seed = seed; self.work = work; phase = chance(seed, 1) * 6.283 }
+    var star: Bool { work == .resident || work == .serving }
+    var over: Bool { gone && (star ? light < 0.01 : dive >= 1) }
+
+    mutating func pass(_ dt: Float, _ place: Float) {
+        func ease(_ v: inout Float, _ to: Float, _ rate: Float) { v += (to - v) * (1 - exp(-rate * dt)) }
+        ease(&light, gone && star ? 0 : 1, 2)
+        ease(&faint, work == .watching ? 1 : 0, 1.5); ease(&wait, work == .blocked && !gone ? 1 : 0, 2.2); ease(&busy, work == .serving ? 1 : 0, 3)
+        if wait < 0.05 { slot = place } else { ease(&slot, place, 2) }
+        if gone { dive = min(1, dive + dt / 1.5) }
+        phase += dt * speed * (1 + 3 * dive)
+    }
+    var speed: Float { (chance(seed, 2) < 0.5 ? -1 : 1) * (0.6 + 0.5 * chance(seed, 3)) * (1 - 0.6 * faint) }
+
+    func orbit(_ a: Float) -> SIMD3<Float> {
+        let pull = dive * dive * (3 - 2 * dive), radius = (1.2 + 0.3 * chance(seed, 4)) * (1 - pull)
+        let tilt = (chance(seed, 5) - 0.5) * 2.2, lean = (chance(seed, 6) - 0.5) * 2.2
+        let x = cos(a) * radius, y = -sin(a) * sin(tilt) * radius, z = sin(a) * cos(tilt) * radius
+        let round = SIMD3(x * cos(lean) - y * sin(lean), x * sin(lean) + y * cos(lean), z)
+        return round * (1 - wait) + SIMD3(sin(slot) * 1.23, cos(slot) * 1.23, 0.62) * wait
+    }
+
+    func motes(_ time: Float, _ spin: Float, _ dim: Float) -> [Mote] {
+        if star {
+            let lon = chance(seed, 7) * 6.283 + spin, up = (chance(seed, 8) - 0.5) * 1.3, flat = (1 - up * up).squareRoot()
+            let blink = busy * (0.6 + 0.4 * sin(time * 5 + phase))
+            return [Mote(at: .init(sin(lon) * flat, up, cos(lon) * flat, 6 + 7 * blink), color: .init(0.75, 0.93, 1, dim * light * (0.65 + 0.6 * blink)))]
+        }
+        let blue = SIMD3<Float>(0.35, 0.86, 1), gold = SIMD3<Float>(1, 0.77, 0.28), beat = 0.72 + 0.28 * sin(time * 2.4)
+        let color = blue * (1 - wait) + gold * wait, power = dim * light * (1 - 0.6 * faint) * (1 - 0.9 * max(0, dive * 5 - 4))
+        let step = 0.017 * speed * (1 + 1.5 * dive), tail = wait > 0.97 ? 1 : TRAIL
+        return (0..<tail).map { i in
+            let k = 1 - Float(i) / Float(TRAIL), head = i == 0
+            return Mote(at: .init(orbit(phase - Float(i) * step), head ? 10 - 2 * faint + 10 * wait * beat : 3.4 * k + 1),
+                        color: .init(color, power * (head ? 1 + 0.2 * wait : 0.36 * k * k * (1 - wait) * (1 - 0.5 * faint))))
+        }
+    }
+}
+
 final class State: ObservableObject {
     @Published var mode = ""
     @Published var text = ""
@@ -186,14 +263,22 @@ final class State: ObservableObject {
     @Published var askFull = 40.0
     var who = "jarvis", textAt = Date.distantPast, cardAt = Date.distantPast, flareAt = Date.distantPast, passAt = Date.distantPast
     var level: Float = 0, hover = false
+    var works: [UInt32: Work] = [:], meeting = 0.0
+
+    func look(at world: [String: Any]) {
+        works = [:]
+        for work in Work.allCases { for seed in (world[work.rawValue] as? [Int] ?? []).prefix(16) { works[UInt32(truncatingIfNeeded: seed)] = work } }
+        meeting = world["meeting"] as? Double ?? 0
+    }
 }
 let state = State()
 
 final class Renderer: NSObject, MTKViewDelegate {
-    let queue: MTLCommandQueue, bodyLook: MTLRenderPipelineState, lineLook: MTLRenderPipelineState, parts: MTLBuffer, count: Int
+    let queue: MTLCommandQueue, bodyLook: MTLRenderPipelineState, lineLook: MTLRenderPipelineState, moteLook: MTLRenderPipelineState, arcLook: MTLRenderPipelineState, parts: MTLBuffer, skies: [MTLBuffer], count: Int
     let began = Date()
     var last = Date(), awake: Float = 0, shown: Float = 0, think: Float = 0, breath: Float = 0, calm: Float = 0, spin: Float = 0, inner: Float = 0, hover: Float = 0
     var color = SIMD3<Float>(0.25, 0.8, 1), seen: Float = 0, frames = 0
+    var flare: Float = 0, dark: Float = 0, bodies: [Body] = [], tide: Float = 0, load: Float = 0, loadAt = Date.distantPast, arrived: Float = 99, ring: Float = 0, full: Float = 0
 
     init(_ view: MTKView) throws {
         let device = view.device!, library = try device.makeLibrary(source: shader, options: nil)
@@ -212,34 +297,76 @@ final class Renderer: NSObject, MTKViewDelegate {
         bodyLook = try look("sheet", "body")
         lineLook = try look("lines", "lineLight")
         let lines = anatomy()
+        moteLook = try look("motes", "mote"); arcLook = try look("sheet", "arc")
+        skies = (0..<3).map { _ in device.makeBuffer(length: MOTES * MemoryLayout<Mote>.stride)! }
         count = lines.count
         parts = device.makeBuffer(bytes: lines, length: count * MemoryLayout<Line>.stride)!
     }
 
+    func live(_ dt: Float, _ now: Date) {
+        for i in bodies.indices {
+            if let work = state.works[bodies[i].seed], !bodies[i].gone, bodies[i].star == (work == .resident || work == .serving) { bodies[i].work = work } else { bodies[i].gone = true }
+        }
+        let known = Set(bodies.map(\.seed))
+        for (seed, work) in state.works.sorted(by: { $0.key < $1.key }) where !known.contains(seed) { bodies.append(Body(seed, work)) }
+        var waiting: Float = 0
+        for i in bodies.indices {
+            bodies[i].pass(dt, 0.9 + 0.36 * waiting)
+            if bodies[i].work == .blocked && !bodies[i].gone { waiting += 1 }
+            if bodies[i].over && !bodies[i].star { arrived = 0 }
+        }
+        bodies.removeAll(where: \.over)
+        arrived += dt
+        if now.timeIntervalSince(loadAt) > 5 {
+            var loads = [0.0, 0, 0]; getloadavg(&loads, 3)
+            load = Float(min(1, loads[0] / Double(ProcessInfo.processInfo.activeProcessorCount))); loadAt = now
+        }
+        tide += dt * (0.9 + 1.5 * load)
+        let left = state.meeting - now.timeIntervalSince1970, near = left > 0 && left < HOUR
+        ring += ((near ? 1 : 0) - ring) * (1 - exp(-1.5 * dt))
+        if near { full = Float(1 - left / HOUR) }
+    }
+
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
-        let now = Date(), dt = Float(min(0.1, now.timeIntervalSince(last)))
+        let now = Date()
+        step(now)
+        guard seen > 0.01, let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable, let buffer = queue.makeCommandBuffer() else { return }
+        paint(pass, buffer, view.bounds.size, Float(view.drawableSize.width / view.bounds.width), now)
+        buffer.present(drawable)
+        buffer.commit()
+        view.preferredFramesPerSecond = resting && !state.hover ? 30 : 60
+    }
+
+    var resting: Bool { ["standby", "off", "deaf", ""].contains(state.mode) }
+    func step(_ now: Date) {
+        let dt = Float(min(0.1, now.timeIntervalSince(last)))
         last = now
-        let mode = state.mode, resting = mode == "standby" || mode == "off" || mode == "deaf" || mode.isEmpty
+        let mode = state.mode
         func ease(_ v: inout Float, _ to: Float, _ rate: Float) { v += (to - v) * (1 - exp(-rate * dt)) }
         ease(&awake, resting ? 0 : 1, 4); ease(&shown, state.level, state.level > shown ? 22 : 8)
         ease(&think, mode == "thinking" || mode == "waking" ? 1 : 0, 4); ease(&hover, state.hover ? 1 : 0, 10); ease(&seen, mode.isEmpty ? 0 : 1, 5)
         let want: SIMD3<Float> = mode == "hearing" ? .init(0.55, 0.95, 1) : mode == "thinking" ? .init(0.3, 0.62, 1) : mode == "off" || mode == "deaf" ? .init(0.10, 0.14, 0.17) : .init(0.2, 0.8, 1)
         color += (want - color) * (1 - exp(-5 * dt))
-        let since = Float(now.timeIntervalSince(state.flareAt)), flare = since < 5 ? exp(-since * 1.5) * min(1, since * 12) : 0
+        live(dt, now)
+        let since = Float(now.timeIntervalSince(state.flareAt))
+        flare = since < 5 ? exp(-since * 1.5) * min(1, since * 12) : 0
+        flare = max(flare, arrived < 4 ? 0.2 * exp(-arrived * 1.7) * min(1, arrived * 12) : 0)
         spin += dt * (0.22 + 0.35 * awake + 1.5 * think + 1.6 * shown + 4 * flare)
         inner += dt * (0.12 + 0.18 * awake + 0.7 * think + 0.5 * shown)
-        guard seen > 0.01, let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
-              let buffer = queue.makeCommandBuffer(), let e = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-        let scale = Float(view.drawableSize.width / view.bounds.width)
-        var u = Uniforms()
-        u.a = .init(Float(view.bounds.width), Float(view.bounds.height), Float(now.timeIntervalSince(began)), awake)
-        u.b = .init(shown * (resting ? 0.3 : 1), flare, think, spin)
-        let gone = Float(now.timeIntervalSince(state.passAt)), away = gone < 1.6 ? sin(.pi * gone / 1.6) : 0
         breath += dt * 2.6
         calm += ((mode == "standby" ? 1 : 0) - calm) * (1 - exp(-3 * dt))
-        let swell = think * sin(breath) + 0.7 * calm * sin(Float(now.timeIntervalSince(began)) * 1.3)
-        u.c = .init(color * (seen * (1 - 0.8 * away) * (1 + 0.45 * swell)), (52 + 66 * awake) * (0.85 + 0.15 * seen) * (1 - 0.12 * away) * (1 + 0.035 * swell))
+        dark += ((mode == "off" || mode == "deaf" ? 1 : 0) - dark) * (1 - exp(-4 * dt))
+    }
+
+    func paint(_ pass: MTLRenderPassDescriptor, _ buffer: MTLCommandBuffer, _ size: CGSize, _ scale: Float, _ now: Date) {
+        guard let e = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        var u = Uniforms()
+        u.a = .init(Float(size.width), Float(size.height), Float(now.timeIntervalSince(began)), awake)
+        u.b = .init(shown * (resting ? 0.3 : 1), flare, think, spin)
+        let gone = Float(now.timeIntervalSince(state.passAt)), away = gone < 1.6 ? sin(.pi * gone / 1.6) : 0
+        let swell = think * sin(breath) + 0.7 * calm * sin(tide)
+        u.c = .init(color * (seen * (1 - 0.8 * away) * (1 + 0.45 * swell)), (REST + (AWAKE - REST) * awake) * (0.85 + 0.15 * seen) * (1 - 0.12 * away) * (1 + 0.035 * swell))
         u.d = .init(inner, hover, scale, 0)
         e.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
         e.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -248,15 +375,27 @@ final class Renderer: NSObject, MTKViewDelegate {
         e.setRenderPipelineState(lineLook)
         e.setVertexBuffer(parts, offset: 0, index: 0)
         e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: count)
+        let dim = seen * (1 - 0.8 * away) * (1 - 0.8 * dark) * (1 - 0.35 * awake)
+        if ring > 0.01 {
+            var arc = SIMD2<Float>(full, 0.75 * ring * dim)
+            e.setRenderPipelineState(arcLook)
+            e.setFragmentBytes(&arc, length: MemoryLayout<SIMD2<Float>>.stride, index: 2)
+            e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+        let motes = bodies.flatMap { $0.motes(u.a.z, spin, dim) }.prefix(MOTES)
+        if !motes.isEmpty {
+            let sky = skies[frames % skies.count]
+            motes.withUnsafeBytes { sky.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+            e.setRenderPipelineState(moteLook)
+            e.setVertexBuffer(sky, offset: 0, index: 0)
+            e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: motes.count)
+        }
         e.endEncoding()
-        buffer.present(drawable)
-        buffer.commit()
         frames += 1
-        view.preferredFramesPerSecond = resting && !state.hover ? 30 : 60
     }
 }
 
-let WIDTH = 820.0, HEIGHT = 1400.0, ORB = 460.0, ice = Color(red: 0.72, green: 0.95, blue: 1), gold = Color(red: 1, green: 0.84, blue: 0.55)
+let WIDTH = 820.0, HEIGHT = 1400.0, ORB = 460.0, REST: Float = 78, AWAKE: Float = 118, ice = Color(red: 0.72, green: 0.95, blue: 1), gold = Color(red: 1, green: 0.84, blue: 0.55)
 func say(_ word: String) { print(word); fflush(stdout); if word.hasPrefix("approve") || word.hasPrefix("deny") { state.approve = "" } }
 func answer(_ word: String) {
     guard let event = NSApp.currentEvent?.cgEvent, event.getIntegerValueField(.eventSourceUnixProcessID) == 0 else { return }
@@ -521,7 +660,7 @@ func touched() {
 
 func center() -> NSPoint { .init(x: window.frame.midX, y: window.frame.midY) }
 func overSphere(_ p: NSPoint) -> Bool {
-    !state.mode.isEmpty && hypot(p.x - center().x, p.y - center().y) < (["standby", "off", "deaf"].contains(state.mode) ? 74 : 140)
+    !state.mode.isEmpty && hypot(p.x - center().x, p.y - center().y) < (["standby", "off", "deaf"].contains(state.mode) ? 100 : 140)
 }
 func overCard(_ p: NSPoint) -> Bool {
     !state.card.isEmpty && inside(state.cardRect, p)
@@ -603,6 +742,7 @@ DispatchQueue.global().async {
         DispatchQueue.main.async {
             if e["flare"] != nil { state.flareAt = Date() }
             if e["pass"] != nil { state.passAt = Date() }
+            if let w = e["world"] as? [String: Any] { state.look(at: w) }
             if let v = e["level"] as? Double { state.level = Float(max(0, min(1, v))) }
             if let m = e["mode"] as? String, m != state.mode {
                 state.mode = m

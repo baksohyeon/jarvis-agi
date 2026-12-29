@@ -22,8 +22,8 @@ For now, Jarvis thinks and takes dictation through Claude Code, so it needs a Cl
 
 ## Good to know / 알아 두세요
 
-- It listens for its name on your Mac. Once you call it or click it, the agent Jarvis runs on takes dictation: the sound your microphone picks up, including other people nearby, and the text go to that agent's company under your account. Today that is Anthropic, even if another agent installed Jarvis.
-  이름은 이 Mac 안에서만 듣습니다. 부르거나 클릭해서 깨우면 자비스의 두뇌인 에이전트가 받아쓰기를 해서, 옆 사람 말을 포함해 마이크에 들린 소리와 글자가 내 계정으로 그 회사에 갑니다. 다른 에이전트로 설치했더라도 지금은 Anthropic입니다.
+- It listens for its name on your Mac. Once you call it, click it or type to it, the agent Jarvis runs on takes dictation: the sound your microphone picks up, including other people nearby, and the text go to that agent's company under your account. Today that is Anthropic, even if another agent installed Jarvis.
+  이름은 이 Mac 안에서만 듣습니다. 부르거나 클릭하거나 글로 써서 깨우면 자비스의 두뇌인 에이전트가 받아쓰기를 해서, 옆 사람 말을 포함해 마이크에 들린 소리와 글자가 내 계정으로 그 회사에 갑니다. 다른 에이전트로 설치했더라도 지금은 Anthropic입니다.
 - When it speaks up by itself while on standby, such as with a reminder, it then listens for a while without its name. Speech is turned into text on your Mac then, and only the text is sent.
   대기 중에 알림처럼 스스로 말한 뒤에는 이름을 부르지 않아도 잠시 듣습니다. 이때는 이 Mac 안에서 글자로 바꾸고, 글자만 보냅니다.
 - The conversation is kept as text on your Mac, in `~/.local/share/jarvis-tts/conversation.log`.
@@ -36,6 +36,11 @@ For now, Jarvis thinks and takes dictation through Claude Code, so it needs a Cl
   그 에이전트에 내가 해 둔 설정, 거절 규칙과 훅은 적용되지 않습니다.
 - Enrol your voice. Until you do, anyone it hears can give orders, and approval works only by click or typing.
   목소리를 등록하세요. 등록하기 전에는 누구의 말이든 따르고, 승인은 클릭이나 글로만 받습니다.
+
+## At rest / 쉬는 동안
+
+The sphere shows what is going on. With your calendar connected, a ring closes during the last hour before a meeting. With Rex or Orca, lights in orbit are agents at work and a gold light is one waiting for you. With Orca, stars on the sphere are resident bots.
+구체가 지금 상황을 보여 줍니다. 캘린더를 연결하면 회의 한 시간 전부터 고리가 점점 닫힙니다. Rex나 Orca를 쓰면 도는 빛은 일하는 에이전트, 금색 빛은 나를 기다리는 에이전트입니다. Orca를 쓰면 구체 위의 별이 상주 봇입니다.
 
 ## Looks / 시안
 

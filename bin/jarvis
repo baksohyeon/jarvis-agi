@@ -197,7 +197,11 @@ class Monitor(threading.Thread):
                     busy = sum(state == "working" for _, state, _ in new.values())
                     line = "Hello, boss. Jarvis here, with %d agent%s at work." % (busy, "" if busy == 1 else "s")
                     jarvis_talk.KOREAN[line] = "안녕하세요, 보스. 자비스입니다. 에이전트 %d개가 일하고 있습니다." % busy
-                    self.say([line])
+                    if jarvis_world.just_here(time.time()):
+                        self.note(line)
+                        self.talk.light.show(who="jarvis", text=line, ko=jarvis_talk.KOREAN[line])
+                    else:
+                        self.say([line])
                 else:
                     captions, aloud = self.manners.news(new, time.time(), self.talk.mode not in ("", "standby"))
                     for caption in captions:
@@ -206,6 +210,7 @@ class Monitor(threading.Thread):
                     self.say(aloud)
                 self.agents, first = new, False
                 self.desktop.update(new)
+                self.talk.light.show(world=jarvis_world.sky(new, jarvis_world.meetings(), time.time()))
                 jarvis_world.tell_brain(new)
                 self.desk.look({i: name for i, (name, state, _) in new.items() if state == "blocked" and i != brain})
                 self.say(self.meetings.due(jarvis_world.meetings(), time.time()))

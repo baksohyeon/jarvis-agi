@@ -3,12 +3,13 @@
 
   test/statemachine_test.py [-v] [TEST...]      JARVIS_BIN=DIR tests another copy of bin/
 """
-import contextlib, hashlib, importlib.machinery, importlib.util, io, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
+import contextlib, hashlib, json, importlib.machinery, importlib.util, io, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
 sys.dont_write_bytecode = True
 BIN = os.environ.get("JARVIS_BIN") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin")
 sys.path.insert(0, BIN)
 import jarvis_approve as approve
 import jarvis_talk as talk
+import jarvis_world as world
 
 
 def load(name):
@@ -697,6 +698,27 @@ class Document(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "reports", "statemachine.md"), encoding="utf-8") as f:
             stamp = re.search("코드 지문: `(.*?)`", f.read())[1]
         self.assertEqual(stamp, found.hexdigest()[:16], "review reports/statemachine.md, then write the second value into it")
+
+
+class Restart(unittest.TestCase):
+    def test_the_hologram_hears_of_the_agents_once_and_again_after_a_restart(self):
+        light, sent = talk.Light(), []
+        pipe = unittest.mock.Mock(**{"write.side_effect": lambda line: sent.append(json.loads(line))})
+        light.process = unittest.mock.Mock(stdin=pipe, **{"poll.return_value": None})
+        light.show(mode="standby", world={"working": [1]})
+        light.show(world={"working": [1]})
+        self.assertEqual(sent, [{"mode": "standby", "world": {"working": [1]}}])
+        light.process.poll.return_value = 1
+        with unittest.mock.patch.object(talk.subprocess, "Popen", return_value=unittest.mock.Mock(stdin=pipe, stdout=[])):
+            light.show(level=0)
+        self.assertEqual(sent[-1]["world"], {"working": [1]})
+
+    def test_only_a_fresh_start_is_greeted_aloud(self):
+        with tempfile.NamedTemporaryFile() as f, unittest.mock.patch.object(world, "NOW", f.name):
+            self.assertTrue(world.just_here(time.time()))
+            self.assertFalse(world.just_here(time.time() + world.RESTART_SECONDS + 1))
+        with unittest.mock.patch.object(world, "NOW", "/nowhere"):
+            self.assertFalse(world.just_here(time.time()))
 
 
 if __name__ == "__main__":
