@@ -87,7 +87,7 @@ check() {
   [[ $(uname -m) == arm64 ]] && ok "Apple Silicon" || no "Apple Silicon Mac이 필요합니다"
   has uv "brew install uv"; has ffmpeg "brew install ffmpeg"
   if [[ -e $HOME_TTS/brain.json ]]; then "$HERE/brain" --check || bad=1
-  else has tmux "brew install tmux"; has claude "Claude Code. 다른 두뇌를 쓰려면 setup --brain 이름"; fi
+  else has tmux "brew install tmux"; has claude "Claude Code. Codex나 Grok을 쓰려면 setup --brain 이름"; fi
   if xcrun --find swiftc >/dev/null 2>&1; then ok swiftc; else no "swiftc (xcode-select --install)"; fi
   local file path sum size url name repo revision files pins
   for file in "${FILES[@]}"; do
