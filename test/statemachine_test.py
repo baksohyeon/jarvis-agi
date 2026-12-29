@@ -200,6 +200,44 @@ class Others(Case):
         t.event({"event": "heard", "text": "자비스", "cut": ""})
         self.assertEqual(did, ["dictate"])
 
+    def test_waking_him_by_hand_after_an_announcement_keeps_him_awake(self):
+        for wake in (lambda t: t.click(), lambda t: t.typed("안녕")):
+            t, did = self.awake("standby")
+            t.brain.ask = lambda text, how="voice": True
+            t.event({"event": "speaking", "text": "Boss, x is done."})
+            t.event({"event": "quiet"})
+            wake(t)
+            t.pending = False
+            t.event({"event": "ignored", "text": "x"})
+            self.assertEqual(t.mode, "listening")
+
+    def test_a_click_to_standby_and_back_brings_dictation_back(self):
+        t, did = self.awake()
+        t.event({"event": "stranger"})
+        t.click()
+        t.click()
+        self.assertEqual((t.mode, did[-1]), ("listening", "dictate"))
+
+    def test_a_stranger_noticed_while_dictation_waits_its_turn_stops_it(self):
+        t, did = self.awake()
+        with t.brain.hands:
+            late = threading.Thread(target=t.dictate)
+            late.start()
+            time.sleep(.05)
+            t.company = True
+        late.join()
+        self.assertEqual(did, [])
+
+    def test_a_question_by_hand_is_not_aged_by_a_stranger_who_spoke_before(self):
+        for wake in (lambda t: t.click(), lambda t: t.typed("안녕")):
+            t, did = self.awake("standby")
+            t.brain.ask = lambda text, how="voice": True
+            t.heard_at = t.before_speech = time.time() - 1600
+            t.event({"event": "speech", "over": False})
+            wake(t)
+            t.event({"event": "stranger"})
+            self.assertLess(time.time() - t.heard_at, 5)
+
     def test_words_are_shown_only_when_the_voice_is_known(self):
         t, did = self.awake()
         t.event({"event": "speech", "over": False})

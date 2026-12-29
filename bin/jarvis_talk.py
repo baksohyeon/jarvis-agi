@@ -597,8 +597,10 @@ class Talk:
             self.on_menu(what)
             return
         self.pending, self.stopped, self.filler_at = False, True, 0
+        self.called_out = self.company = False
         if self.mode == "standby":
             self.mode, self.heard_at, self.quiet_until = "listening", time.time(), 0
+            self.before_speech = self.heard_at
             self.behind(self.dictate)
         elif self.mode in ("listening", "hearing", "thinking", "speaking"):
             self.order(hush=True)
@@ -613,7 +615,8 @@ class Talk:
         self.seen = self.light.ticket if time.time() - self.light.shown_at >= SEEN_SECONDS else 0
         self.brain.drop()
         self.order(hush=True)
-        self.quiet_until, self.heard_at = 0, time.time()
+        self.quiet_until, self.heard_at, self.called_out = 0, time.time(), False
+        self.before_speech = self.heard_at
         if self.mode not in ("", "waking"):
             self.heard(text, "", "typed")
         elif not self.decided(text, True):
@@ -947,8 +950,9 @@ class Talk:
         self.behind(self.brain.forget)
 
     def dictate(self):
-        if not self.company:
-            self.brain.dictate()
+        with self.brain.hands:
+            if not self.company:
+                self.brain.dictate()
 
     def captions(self):
         shown = ""

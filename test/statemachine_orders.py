@@ -16,8 +16,17 @@ def fresh():
     b.ask, b.take, b.early, b.question = lambda *a: True, lambda: None, lambda: "", lambda: None
     b.drop = b.dictate = b.interrupt = lambda: None
     b.working = b.alive = lambda: True
-    t.world = {"watched": False, "speaking": False, "turn": False, "due": False}
-    t.behind = lambda work: t.world.update(watched=t.world["watched"] or work == t.watch)
+    t.world = {"watched": False, "speaking": False, "turn": False, "due": False, "unsure": False, "dictating": False, "company": False}
+
+    def behind(work):
+        if work == t.watch:
+            t.world["watched"] = True
+        elif work == t.dictate:
+            t.world["dictating"] = not t.company
+        elif work in (b.forget, b.drop):
+            t.world["dictating"] = False
+    b.forget = lambda: None
+    t.behind = behind
     t.mode = "listening"
     return t
 
@@ -29,9 +38,9 @@ def event(kind, **world):
     return act
 
 
-def heard(text, due):
+def heard(text, due, **world):
     def act(t):
-        t.world.update(turn=False, due=due, speaking=False)
+        t.world.update(world, turn=False, unsure=False, due=due, speaking=False)
         t.event({"event": "heard", "text": text, "cut": ""})
     return act
 
@@ -51,10 +60,13 @@ def reply(text, more):
 
 
 EVENTS = {
-    "speech": (lambda t, w: not w["turn"], event("speech", turn=True)),
+    "speech": (lambda t, w: not w["turn"], event("speech", turn=True, unsure=True)),
+    "mine": (lambda t, w: w["unsure"], event("mine", unsure=False)),
+    "other": (lambda t, w: w["unsure"], event("other", unsure=False, company=True)),
+    "name": (lambda t, w: w["turn"] and not t.pending, heard("자비스", False, company=False)),
     "heard": (lambda t, w: w["turn"], heard("오늘 일정 뭐야", True)),
     "stop": (lambda t, w: w["turn"], heard("그만", False)),
-    "stranger": (lambda t, w: w["turn"], event("stranger", turn=False)),
+    "stranger": (lambda t, w: w["turn"], event("stranger", turn=False, unsure=False, company=True)),
     "speaking": (lambda t, w: not w["speaking"] and not w["turn"] and t.said_at, event("speaking", speaking=True)),
     "quiet": (lambda t, w: w["speaking"] and not w["turn"], event("quiet", speaking=False)),
     "early": (lambda t, w: w["due"] and w["watched"], early),
@@ -82,6 +94,8 @@ def wrong(t):
         return "an answer is due but he is shown as listening"
     if t.pending and not t.world["watched"]:
         return "an answer is due but nobody watches"
+    if t.world["company"] and t.world["dictating"]:
+        return "somebody else is speaking and dictation is on"
 
 
 def main(longest):
