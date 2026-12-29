@@ -296,8 +296,8 @@ struct Pane: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         if #available(macOS 26.0, *) {
-            content.background(shape.fill(.black.opacity(dim))).glassEffect(.regular, in: shape)
-                .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.42), .white.opacity(0.08), .white.opacity(0.2)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8).allowsHitTesting(false))
+            content.glassEffect(.regular.tint(.white.opacity(0.1)), in: shape)
+                .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.5), .white.opacity(0.06), .white.opacity(0.06), .white.opacity(0.28)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.7).allowsHitTesting(false))
         } else {
             content.background(.black.opacity(dim)).background(.ultraThinMaterial).clipShape(shape).overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         }
@@ -336,7 +336,7 @@ struct Approval: View {
             }
             .frame(height: min(200, s.askFull)).scrollDisabled(!long)
             .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: long ? 0.84 : 1), .init(color: .black.opacity(long ? 0.12 : 1), location: 1)], startPoint: .top, endPoint: .bottom))
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.black.opacity(0.26)))
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.black.opacity(0.16)))
             HStack(spacing: 10) {
                 Button("거절") { answer("deny") }.buttonStyle(Choice(main: false))
                 Button("승인") { answer("approve") }.buttonStyle(Choice(main: true))
@@ -367,6 +367,7 @@ struct Words: View {
                 Text(s.text).font(.system(size: 21, weight: .medium)).foregroundStyle(s.who == "you" ? .white : ice)
                 if !s.ko.isEmpty { Text(s.ko).font(.system(size: 21)).foregroundStyle(.white.opacity(0.95)) }
             }
+            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
             .lineLimit(5).multilineTextAlignment(.center)
                 .padding(.horizontal, 22).padding(.vertical, 12)
                 .modifier(Pane(radius: 26, dim: 0.34))
