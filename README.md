@@ -22,10 +22,10 @@ For now, Jarvis thinks and takes dictation through Claude Code, so it needs a Cl
 
 ## Good to know / 알아 두세요
 
-- It listens for its name on your Mac. Once you call it, the agent Jarvis runs on takes dictation: the sound your microphone picks up, including other people nearby, and the text go to that agent's company under your account. Today that is Anthropic, even if another agent installed Jarvis.
-  이름은 이 Mac 안에서만 듣습니다. 부르고 나면 자비스의 두뇌인 에이전트가 받아쓰기를 해서, 옆 사람 말을 포함해 마이크에 들린 소리와 글자가 내 계정으로 그 회사에 갑니다. 다른 에이전트로 설치했더라도 지금은 Anthropic입니다.
-- After it speaks up by itself, such as with a reminder, it listens for a while without its name. Speech is turned into text on your Mac then, and only the text is sent.
-  알림처럼 스스로 말한 뒤에는 이름을 부르지 않아도 잠시 듣습니다. 이때는 이 Mac 안에서 글자로 바꾸고, 글자만 보냅니다.
+- It listens for its name on your Mac. Once you call it or click it, the agent Jarvis runs on takes dictation: the sound your microphone picks up, including other people nearby, and the text go to that agent's company under your account. Today that is Anthropic, even if another agent installed Jarvis.
+  이름은 이 Mac 안에서만 듣습니다. 부르거나 클릭해서 깨우면 자비스의 두뇌인 에이전트가 받아쓰기를 해서, 옆 사람 말을 포함해 마이크에 들린 소리와 글자가 내 계정으로 그 회사에 갑니다. 다른 에이전트로 설치했더라도 지금은 Anthropic입니다.
+- When it speaks up by itself while on standby, such as with a reminder, it then listens for a while without its name. Speech is turned into text on your Mac then, and only the text is sent.
+  대기 중에 알림처럼 스스로 말한 뒤에는 이름을 부르지 않아도 잠시 듣습니다. 이때는 이 Mac 안에서 글자로 바꾸고, 글자만 보냅니다.
 - The conversation is kept as text on your Mac, in `~/.local/share/jarvis-tts/conversation.log`.
   대화는 이 Mac의 위 파일에 글로 남습니다.
 - It is not a sandbox. It runs commands and uses your connected services by itself, in that agent's auto mode, and may change or delete things without asking.
