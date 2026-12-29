@@ -2,7 +2,7 @@
 import hashlib, json, os, re, shlex, socket, sys, tempfile, threading, time
 
 SOCKET = os.environ.get("JARVIS_GATE") or os.path.expanduser("~/.local/share/jarvis-tts/gate.sock")
-LICENCE_SECONDS, REQUEST_SECONDS, ANSWER_SECONDS = 300, 1800, 5
+LICENCE_SECONDS, REQUEST_SECONDS, ANSWER_SECONDS, HELD_MOST = 300, 1800, 5, 3
 GATED_TOOLS = {
     "slack_send_message", "slack_schedule_message", "share_file", "trash_file", "notion-delete-pages", "notion-delete-databases",
     "trash_note", "delete_attachment", "delete_tag", "executeDestructive"}
@@ -118,6 +118,20 @@ class Gate:
     def __init__(self, on_change=lambda: None, now=time.time):
         self.on_change, self.now, self.lock, self.server = on_change, now, threading.Lock(), None
         self.waiting, self.licences, self.count = {}, {}, 0
+        self.held, self.outcomes = {}, {}
+
+    def hold(self, tool, given, run):
+        with self.lock:
+            now, which = self.now(), key(tool, given)
+            self.waiting = {k: r for k, r in self.waiting.items() if now - r[2] < REQUEST_SECONDS}
+            if which not in self.waiting:
+                if sum(k in self.held for k in self.waiting) >= HELD_MOST:
+                    return 0
+                self.count += 1
+                self.waiting[which], self.held[which] = (self.count, describe(tool, given), now), run
+            number = self.waiting[which][0]
+        self.on_change()
+        return number
 
     def request(self, tool, given):
         with self.lock:
@@ -147,8 +161,10 @@ class Gate:
                 return []
             chosen = sorted(self.waiting, key=lambda k: self.waiting[k][0])[:None if every else 1]
             numbers = [self.waiting.pop(which)[0] for which in chosen]
+            ours = [(number, self.held.pop(which)) for which, number in zip(chosen, numbers) if which in self.held]
             if yes:
-                self.licences.update({which: self.now() + LICENCE_SECONDS for which in chosen})
+                self.licences.update({which: self.now() + LICENCE_SECONDS for which, number in zip(chosen, numbers) if number not in dict(ours)})
+        self.outcomes.update({number: run() if yes else None for number, run in ours})
         self.on_change()
         return numbers
 

@@ -275,6 +275,16 @@ class Decided(Case):
                 t.event({"event": "heard", "text": "승인", "cut": ""})
                 self.assertEqual((t.pending, t.mode), (True, "thinking"))
 
+    def test_the_brain_hears_that_an_approved_request_is_already_done(self):
+        for yes, outcomes, expected in ((True, {1: "100% sent"}, "already been carried out"), (True, {}, "exactly the same call again"), (False, {1: None}, "Leave it")):
+            with self.subTest(yes=yes, outcomes=outcomes):
+                t, told = self.waiting("request", "listening", False), []
+                t.gate.outcomes = dict(outcomes)
+                t.brain.alive, t.brain.ask = lambda: True, lambda words, *_: told.append(words) or True
+                t.licence(yes, "rm -r build")
+                self.assertIn(expected, told[0])
+                self.assertEqual(("100% sent" in told[0], t.gate.outcomes), (yes and bool(outcomes), {}))
+
     def test_a_late_approval_shows_it_too(self):
         t, later = self.waiting("request", "hearing", False), []
         t.behind = later.append
@@ -732,7 +742,7 @@ class Types(unittest.TestCase):
 
 
 class Document(unittest.TestCase):
-    FILES = ("jarvis", "jarvis_talk.py", "jarvis_approve.py", "jarvis_gate.py", "jarvis_world.py", "converse", "voice")
+    FILES = ("jarvis", "jarvis_talk.py", "jarvis_approve.py", "jarvis_gate.py", "jarvis_world.py", "jarvis_acp.py", "converse", "voice")
 
     def test_it_describes_this_code(self):
         found = hashlib.sha256()

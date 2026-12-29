@@ -85,7 +85,9 @@ die() { echo "$1" >&2; exit 1; }
 
 check() {
   [[ $(uname -m) == arm64 ]] && ok "Apple Silicon" || no "Apple Silicon Mac이 필요합니다"
-  has claude "Claude Code"; has uv "brew install uv"; has ffmpeg "brew install ffmpeg"; has tmux "brew install tmux"
+  has uv "brew install uv"; has ffmpeg "brew install ffmpeg"
+  if [[ -e $HOME_TTS/brain.json ]]; then "$HERE/brain" --check || bad=1
+  else has tmux "brew install tmux"; has claude "Claude Code. 다른 두뇌를 쓰려면 setup --brain 이름"; fi
   if xcrun --find swiftc >/dev/null 2>&1; then ok swiftc; else no "swiftc (xcode-select --install)"; fi
   local file path sum size url name repo revision files pins
   for file in "${FILES[@]}"; do
@@ -132,10 +134,15 @@ if [[ ${1:-} == --voice ]]; then
   echo "목소리를 바꿨습니다. 자비스를 다시 켜면 적용됩니다"
   exit 0
 fi
-[[ $# -eq 0 ]] || die "사용법: setup [--check | --voice 견본.wav '견본에서 말하는 문장']"
-for need in uv ffmpeg tmux; do command -v "$need" >/dev/null || die "먼저 설치하세요: brew install $need"; done
+chosen=
+if [[ ${1:-} == --brain && -n ${2:-} && $# -eq 2 ]]; then chosen=$2
+elif (($#)); then die "사용법: setup [--check | --brain 이름 | --voice 견본.wav '견본에서 말하는 문장']"; fi
+needs=(uv ffmpeg)
+[[ -n $chosen || -e $HOME_TTS/brain.json ]] || needs+=(tmux)
+for need in "${needs[@]}"; do command -v "$need" >/dev/null || die "먼저 설치하세요: brew install $need"; done
 xcrun --find swiftc >/dev/null 2>&1 || die "먼저 설치하세요: xcode-select --install"
 mkdir -p "$HOME_TTS/voices" "$HOME_TTS/voice"
+[[ -z $chosen ]] || "$HERE/brain" "$chosen"
 
 [[ -x $HOME_TTS/bin/python ]] || uv venv --allow-existing --python 3.12 "$HOME_TTS"
 if ! installed "$HOME_TTS/bin/python" "${PACKAGES[@]}"; then

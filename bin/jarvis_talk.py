@@ -1,6 +1,6 @@
 import ast, json, os, random, re, shlex, subprocess, tempfile, threading, time, uuid, difflib, unicodedata, shutil
 from typing import NamedTuple
-import jarvis_approve, jarvis_gate
+import jarvis_acp, jarvis_approve, jarvis_gate, jarvis_seal
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 HOME = os.path.dirname(HERE)
@@ -201,7 +201,7 @@ QUESTION = re.compile(r"Do you want to|❯\s*1\.|Enter to (select|confirm)")
 
 
 class Brain:
-    def __init__(self, on_reply, on_error, on_bridge=lambda text: None, on_asked=lambda beat: None):
+    def __init__(self, on_reply, on_error, on_bridge=lambda text: None, on_asked=lambda beat: None, on_bell=lambda text: None, gate=None):
         self.on_bridge, self.on_asked, self.beating = on_bridge, on_asked, False
         self.more = False
         self.block, self.on_reply, self.on_error = None, on_reply, on_error
@@ -426,6 +426,13 @@ class Brain:
         return quiet
 
 
+def seated_brain(seat=jarvis_acp.SEAT):
+    if not os.path.exists(seat):
+        return Brain
+    jarvis_seal.sweep()
+    return jarvis_acp.Mind
+
+
 def enrolled(folder=os.path.dirname(HOLOGRAM)):
     return all(os.path.exists(os.path.join(folder, name)) for name in ("owner.npy", "speaker.onnx"))
 
@@ -493,7 +500,7 @@ class Light:
 
 
 class Talk:
-    def __init__(self, note, aloud=lambda text: None):
+    def __init__(self, note, aloud=lambda text: None, mind=None):
         self.light, self.aloud, self.beat_at = Light(self.click), aloud, 0
         self.restarts, self.said_early, self.saying, self.asked = [], "", "", None
         self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes: None
@@ -507,8 +514,8 @@ class Talk:
         self.said_at, self.reports, self.report = 0, 0, ""
         self.watches, self.answers, self.recent = 0, 0, []
         self.note, self.mode, self.heard_at, self.muted = note, "", 0, False
-        self.brain, self.lock = Brain(self.reply, note, self.bridged, self.written), threading.Lock()
-        self.gate = jarvis_gate.Gate(self.draw)
+        self.gate, self.lock = jarvis_gate.Gate(self.draw), threading.Lock()
+        self.brain = (mind or Brain)(self.reply, note, self.bridged, self.written, self.ring, gate=self.gate)
         self.other, self.drawing = "", threading.Lock()
         self.card, self.seen, self.answered_at, self.confirming = NO_CARD, 0, 0, 0
 
@@ -545,7 +552,13 @@ class Talk:
             return
         which = ", ".join(map(str, numbers))
         self.note("자비스: 요청 %s번을 %s했습니다" % (which, "승인" if yes else "거절"))
-        words = "The boss approved request %s. Make exactly the same call again now." if yes else "The boss denied request %s. Leave it."
+        done = [self.gate.outcomes.pop(n) for n in numbers if n in self.gate.outcomes]
+        if not yes:
+            words = "The boss denied request %s. Leave it."
+        elif len(done) == len(numbers):
+            words = "The boss approved request %s and it has already been carried out, so do not call it again. Tell them the result in one short sentence: " + " ".join(map(str, done)).replace("%", "%%")
+        else:
+            words = "The boss approved request %s. Make exactly the same call again now."
         self.pending, self.stopped, self.spoke = True, False, False
         self.await_answer()
         if not self.brain.alive() or not self.brain.ask(words % which, "app"):
@@ -662,7 +675,7 @@ class Talk:
             self.brain.open()
             self.beat()
         except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
-            self.note("Claude 창이 늦습니다: %s" % (getattr(e, "stderr", None) or e))
+            self.note("두뇌를 켜지 못했습니다: %s" % (getattr(e, "stderr", None) or e))
 
     def start_engine(self, run):
         with open_log() as log, self.power:
@@ -780,6 +793,15 @@ class Talk:
 
     def dismissed(self):
         return self.stopped and not self.brain.beating and time.time() < self.quiet_until
+
+    def ring(self, text):
+        said, ko = spoken_part(text), korean_part(text)
+        self.note("JARVIS: " + said)
+        self.korean[said] = ko
+        if self.muted:
+            self.light.show(who="jarvis", text=said, ko=ko)
+        else:
+            self.aloud(said)
 
     def bridged(self, line):
         with self.turn:

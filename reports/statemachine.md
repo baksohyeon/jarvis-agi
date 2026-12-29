@@ -8,13 +8,13 @@
 
 사건 순서 전수 탐색: `/usr/bin/python3 test/statemachine_orders.py 9` (옛 코드는 `JARVIS_BIN=폴더`로 가리킨다)
 
-코드 지문: `4a3ce588bfef4cb8`
+코드 지문: `fe7949fdede04de8`
 
 이 파일들이 바뀌면 위 시험이 실패한다. 상태와 전이가 그대로인지 보고, 달라졌으면 문서를 고친 뒤 시험이 알려 주는 새 지문을 적는다.
 
 ## 범위
 
-- 안: `bin/jarvis`, `jarvis_talk.py`, `jarvis_approve.py`, `jarvis_world.py`, `converse`, `voice`
+- 안: `bin/jarvis`, `jarvis_talk.py`, `jarvis_approve.py`, `jarvis_world.py`, `jarvis_acp.py`, `converse`, `voice`
 - 닿는 자리만: `duplex.swift`, `hologram.swift`, `lab`, `speak`, `guard`, `ipad-follow`, Claude Code, tmux, Rex, Orca
 - 보지 않음: `lab.swift`와 `world.swift`의 그리기, `briefing`, `squad`, `verify`
 
@@ -27,12 +27,13 @@
 | `Talk.run` (끌 때마다 1 늘어남), `power` 잠금 | toggle, stop, start_engine, engine_died | 사라짐 |
 | `Talk.asked`, `watches`, `pending`, `stopped`, `spoke`, `said_early` (암시적) | watch, reply, heard, written, click | 사라짐 |
 | `Brain.block`, `recording`, `typed`, `mark` | open, dictate, take, drop, follow | 사라짐 |
+| `Mind.running`, `last`, `stopped`, `left`, `part`, `held`, `desk`, `own` (`bin/jarvis_acp.py`, `brain.json`이 있을 때 `Brain` 대신 앉는다) | ask, serve, hear, expel, interrupt, close | 사라짐. 남의 도구를 부른 두뇌는 `brain.stopped`에 남아, 두뇌를 다시 고를 때까지 앉지 않는다. 방과 로그인 규칙은 `bin/jarvis_seal.py`에 있다 |
 | 두뇌 화면의 글자 (암시적: `waiting`, `dictating`, `prompt`를 여기서 읽는다) | Claude Code | tmux 서버와 함께 |
 | tmux 소켓 `jarvis`, 세션 `brain` | `jarvis.lock`을 쥔 자비스 하나 | 남음. 다음 `open()`이 지운다 |
 | `~/.local/share/jarvis-tts/jarvis.lock` (flock) | `only_one` | 프로세스가 죽으면 시스템이 푼다 |
 | `Desk.now` | Monitor 스레드(look), 클릭 스레드(answer) | 사라짐 |
 | 홀로그램의 `approve` 글과 번호(`Light.ticket`) | `Talk.draw`만 쓴다. 순서는 두뇌의 창, 두뇌의 요청, 다른 에이전트의 창 | 화면만 다시 켜지면 다시 그린다 |
-| `Gate.waiting`, `Gate.licences` | 훅의 요청, 사용자의 답 | 사라짐. 허가도 함께 없어진다 |
+| `Gate.waiting`, `Gate.licences`, `Gate.held`, `Gate.outcomes` | 훅의 요청, 사용자의 답 | 사라짐. 허가도 함께 없어진다 |
 | `Conversation.todo`, `now`, `hold`, `turn`, `deserted`, `audio` | speaker, listener, commands, hear 스레드 | 사라짐 |
 | Whisper 모델 선택 (기본 turbo, `JARVIS_WHISPER=large`면 large-v3) | 환경 변수 | 엔진을 시작할 때 정해진다 |
 | `today.json` | 두뇌 | 남음 |
@@ -72,6 +73,7 @@
 | 대기 | 같은 호출 | 대기. 번호는 그대로이고 카드를 다시 그린다 |
 | 대기 | 보고 있는 카드에 "승인" 또는 버튼 | 허가 1개, 300초. 두뇌에 알린다 |
 | 대기 | "거절" 또는 버튼 | 없음. 두뇌에 알린다 |
+| 대기(자비스의 도구 책상, `Gate.hold`) | 보고 있는 카드에 "승인" 또는 버튼 | 자비스가 카드에 적힌 그대로 한 번 하고, 결과를 두뇌에 알린다. 허가는 남지 않는다. 기다리는 요청은 3개까지다 |
 | 대기 | 30분 뒤 다음 요청 | 없음 |
 | 허가 | 정확히 같은 호출 | 없음. 한 번 실행된다 |
 | 허가 | 다른 호출, 300초 지남 | 다시 대기 |

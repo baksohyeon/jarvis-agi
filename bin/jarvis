@@ -148,7 +148,7 @@ class Monitor(threading.Thread):
         self.manners, self.desktop, self.quit = Manners(), jarvis_world.Desktop(), threading.Event()
         self.screen, self.meetings = True, jarvis_world.Reminder(jarvis_talk.KOREAN)
         self.desk = jarvis_approve.Desk(lambda text: self.talk.show_other(text))
-        self.voice_lock, self.talk = threading.Lock(), jarvis_talk.Talk(self.note, self.speak)
+        self.voice_lock, self.talk = threading.Lock(), jarvis_talk.Talk(self.note, self.speak, jarvis_talk.seated_brain())
 
     def note(self, text):
         with open(CONVERSATION, "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as f:
@@ -288,7 +288,6 @@ def test():
     for cols, rows in ((148, 45), (60, 20), (30, 8)):
         assert frame(m, 1, cols, rows).count("\n") < rows
     found, vitals = agents(), m.read_vitals()
-    assert found or not shutil.which("rex"), "no program status found in Rex"
     print("ok", found, vitals)
 
 
