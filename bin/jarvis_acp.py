@@ -17,6 +17,7 @@ BUSY = "One moment, boss."
 TIME_UP = "Time is up, boss.\nKO: 시간이 다 됐습니다, 보스: %s"
 SEATED = """What you can reach
 - You sit in a sealed seat. You have only the tools you are given; with none, you can only talk. Do not use a shell or files.
+- For a countdown, use the Jarvis timer tool. Pass the duration in minutes, using fractional minutes for seconds.
 - The user's files, mail, calendar, web pages, screen and other agents are out of reach. Say so plainly when asked for them, and never pretend.
 - Never claim something was done, sent or checked unless a tool did it.
 - Lead with the answer. Ask only when the answer changes what you say, one question at a time.

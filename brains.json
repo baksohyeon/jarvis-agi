@@ -14,11 +14,11 @@
       "hosts": ["chatgpt.com", "api.openai.com", "auth.openai.com"],
       "env": {"CODEX_CA_CERTIFICATE": "/etc/ssl/cert.pem", "NO_BROWSER": "1", "INITIAL_AGENT_MODE": "read-only"},
       "files": {
-        "config.toml": "cli_auth_credentials_store = \"file\"\nweb_search = \"disabled\"\nmodel_reasoning_effort = \"low\"\n\n[features]\napps = false\nplugins = false\nremote_plugin = false\nshell_tool = false\nbrowser_use = false\nbrowser_use_external = false\ncomputer_use = false\nin_app_browser = false\nimage_generation = false\nmemories = false\nmulti_agent = false\nhooks = false\ntool_suggest = false\nskill_mcp_dependency_install = false\nchronicle = false\nview_image = false\n"
+        "config.toml": "cli_auth_credentials_store = \"file\"\nweb_search = \"disabled\"\nmodel_reasoning_effort = \"low\"\n\n[features]\napps = false\nplugins = false\nremote_plugin = false\nshell_tool = false\nsleep_tool = false\nbrowser_use = false\nbrowser_use_external = false\ncomputer_use = false\nin_app_browser = false\nimage_generation = false\nmemories = false\nmulti_agent = false\nhooks = false\ntool_suggest = false\nskill_mcp_dependency_install = false\nchronicle = false\nview_image = false\n"
       },
       "proof": {
         "command": ["{program}/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex", "features", "list"],
-        "shows": ["(?m)^apps\\s.*\\sfalse$", "(?m)^plugins\\s.*\\sfalse$", "(?m)^remote_plugin\\s.*\\sfalse$", "(?m)^shell_tool\\s.*\\sfalse$"]
+        "shows": ["(?m)^apps\\s.*\\sfalse$", "(?m)^plugins\\s.*\\sfalse$", "(?m)^remote_plugin\\s.*\\sfalse$", "(?m)^shell_tool\\s.*\\sfalse$", "(?m)^sleep_tool\\s.*\\sfalse$"]
       }
     }
   }
