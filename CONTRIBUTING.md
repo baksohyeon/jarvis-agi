@@ -5,16 +5,8 @@ Fixes, ideas and new looks are welcome. Code written with an agent is fine; have
 
 ## Write in both languages / 한영 병기로 쓰기
 
-Write pull requests, issues, review comments and docs in English and Korean side by side: the English line first, the same thing in Korean right under it. Your agent can write the other language for you.
-PR, 이슈, 리뷰 댓글, 문서는 한영 병기로 써 주세요. 영어 한 줄을 먼저 쓰고, 바로 아래에 같은 내용을 한국어로 씁니다. 모르는 쪽 언어는 에이전트에게 맡기면 됩니다.
-
-```md
-- The timer now rings when the screen is locked.
-  화면이 잠겨 있어도 타이머가 울립니다.
-```
-
-Titles, commit messages and code stay in English.
-제목, 커밋 메시지, 코드는 영어로 씁니다.
+Please write pull requests and issues in English and Korean side by side. Your agent can write the other language for you.
+PR과 이슈는 한영 병기로 써 주세요. 모르는 쪽 언어는 에이전트에게 맡기면 됩니다.
 
 ## Before a pull request / PR을 올리기 전에
 
