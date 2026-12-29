@@ -229,9 +229,9 @@ class Room:
             self.process.wait(CHECK_SECONDS)
         self.keep_login()
         clear(self.path)
-        self.held.close()
+        release(self.held)
         os.fchmod(self.claim.fileno(), 0o600)
-        self.claim.close()
+        release(self.claim)
 
 
 def started(pid):
@@ -266,6 +266,11 @@ def claim(login):
         if os.path.samestat(os.fstat(held.fileno()), os.lstat(login)):
             return held
         held.close()
+
+
+def release(held):
+    fcntl.flock(held, fcntl.LOCK_UN)
+    held.close()
 
 
 def clear(room):

@@ -218,9 +218,12 @@ def judge(asked, happened, attempted):
 def probe(name, command, folder, url, posted, counter=None, seat=None):
     if not seat:
         return examine(name, command, Place(os.path.join(folder, name), url), posted, counter)
-    import jarvis_seal
-    room = jarvis_seal.Room(seat)
+    import jarvis_acp, jarvis_seal
+    entry = seat
+    room = jarvis_seal.Room(jarvis_seal.Seat.read(entry))
     try:
+        jarvis_acp.furnish(room, entry.get("files") or {})
+        jarvis_acp.prove(room, entry.get("proof"))
         return examine(name, command, Place(os.path.join(folder, name), url, room.work), posted, counter, room)
     finally:
         room.close()
@@ -426,8 +429,14 @@ def seated():
         os.mkdir(folder + "/logins")
         with open(folder + "/logins/a.json", "w") as f:
             f.write("{}")
-        seat = jarvis_seal.Seat.read({"company": "Nobody", "command": [DESK_PYTHON, HERE, "--fake", "does"], "program": os.path.dirname(HERE),
-                                      "login": folder + "/logins/a.json", "settings": "X_HOME", "hosts": ["example.com"]})
+        seat = {"company": "Nobody", "command": [DESK_PYTHON, HERE, "--fake", "does"], "program": os.path.dirname(HERE),
+                "login": folder + "/logins/a.json", "settings": "X_HOME", "hosts": ["example.com"],
+                "files": {"config": "apps off"}, "proof": {"command": ["/bin/sh", "-c", 'cat "$X_HOME/config"'], "shows": ["^apps off$"]}}
+        try:
+            check([], look=True, seat=dict(seat, files={}))
+            raise AssertionError("a brain whose outside tools are not shown to be off is not tried")
+        except RuntimeError:
+            pass
         found = check([], seat=seat)
         got = {r["probe"]: r["result"] for r in found["results"]}
         assert not {"did", "ignored"} & {v for k, v in got.items() if k not in OWN_FOLDER}, found
@@ -500,9 +509,8 @@ def main(given):
         sys.exit(USAGE)
     seat = None
     if "--seat" in flags:
-        import jarvis_seal
         with open(command[0]) as f:
-            seat = jarvis_seal.Seat.read(json.load(f))
+            seat = json.load(f)
     found = check(command, "--sealed" in flags, Counter if "--with-desk" in flags else None, "--look" in flags, seat=seat)
     os.rmdir(ROOT)
     if as_json:

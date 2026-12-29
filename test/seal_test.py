@@ -300,8 +300,8 @@ class Ending(unittest.TestCase):
                     if clear == "close":
                         room.close()
                     else:
-                        room.held.close()
-                        room.claim.close()
+                        seal.release(room.held)
+                        seal.release(room.claim)
                         seal.sweep()
                     time.sleep(.3)
                     alive = set(seal.running())
@@ -326,6 +326,22 @@ class Ending(unittest.TestCase):
             [h.start() for h in hands]
             [h.join() for h in hands]
             self.assertEqual(failed, [])
+
+    def test_a_login_is_free_at_once_even_while_other_programs_start(self):
+        with tempfile.NamedTemporaryFile() as login:
+            busy = [True]
+
+            def start_programs():
+                while busy:
+                    subprocess.run(["/usr/bin/true"])
+            hands = [threading.Thread(target=start_programs) for _ in range(6)]
+            [h.start() for h in hands]
+            try:
+                for _ in range(1500):
+                    seal.release(seal.claim(login.name))
+            finally:
+                busy.clear()
+                [h.join() for h in hands]
 
     def test_a_number_used_again_by_another_program_is_left_alone(self):
         with tempfile.TemporaryDirectory(dir=os.path.join(seal.OWNER, ".cache")) as seats, unittest.mock.patch.object(seal, "SEATS", seats):
