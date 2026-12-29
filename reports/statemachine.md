@@ -8,7 +8,7 @@
 
 사건 순서 전수 탐색: `/usr/bin/python3 test/statemachine_orders.py 9` (옛 코드는 `JARVIS_BIN=폴더`로 가리킨다)
 
-코드 지문: `179b87f33b7fc0c2`
+코드 지문: `86c38d2e0cb29947`
 
 이 파일들이 바뀌면 위 시험이 실패한다. 상태와 전이가 그대로인지 보고, 달라졌으면 문서를 고친 뒤 시험이 알려 주는 새 지문을 적는다.
 
@@ -255,6 +255,8 @@ macOS가 그리기 신호를 끊어도 창과 프로그램은 살아 있어 겉�
 | F1 | 일하는 중에 보낸 말이 대기열에 들어가면 입력 줄에 뜨는 안내문을 남은 말로 읽는다. Enter를 세 번 더 누른다 | Claude Code 2.1.358 화면에서 직접 확인: `❯ Press up to edit queued messages` | `prompt`, `queued`. `test_words_queued_while_he_works_were_accepted`, `test_dictation_queued_while_he_works_is_taken` |
 | F2 | 터미널이 1.6초 넘게 늦으면 전달된 말을 놓쳤다고 한다 | `test_a_slow_terminal_is_not_a_loss` | `SLOW_SECONDS` 더 기다린 뒤 입력 줄을 비운다 |
 | F3 | 보내는 중에 끄면 `listening`으로 돌아온다 | `test_off_while_sending_stays_off` | `mode`가 있을 때만 바꾼다 |
+| F4 | 말로 승인하면 그 일을 하는 동안에도 `listening`으로 보이고, 진행 안내도 나오지 않는다 | `test_a_spoken_approval_shows_that_the_work_goes_on`, `test_a_late_approval_shows_it_too` | `await_answer`: 답을 기다리면 `thinking` |
+| F5 | 꺼져 있거나 켜지는 중에 글로 승인하면 음성 엔진 없이 `listening`이 된다 | `test_a_written_approval_does_not_switch_him_on` | 꺼짐과 `waking`은 바꾸지 않는다 |
 
 ### 이슈 6. 왜 답이 없는지 알 수 없음
 

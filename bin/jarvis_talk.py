@@ -547,8 +547,10 @@ class Talk:
         self.note("자비스: 요청 %s번을 %s했습니다" % (which, "승인" if yes else "거절"))
         words = "The boss approved request %s. Make exactly the same call again now." if yes else "The boss denied request %s. Leave it."
         self.pending, self.stopped, self.spoke = True, False, False
+        self.await_answer()
         if not self.brain.alive() or not self.brain.ask(words % which, "app"):
             self.pending = False
+            self.rest()
             self.note("승인 결과를 두뇌에 전하지 못했습니다")
         self.watch()
 
@@ -558,6 +560,8 @@ class Talk:
             return False
         self.note("나: " + text)
         self.brain.drop()
+        if self.mode not in ("", "waking"):
+            self.mode = "listening"
         if choice == "approve" and not (typed or self.knows_owner):
             self.note("등록된 목소리가 없어 말로 한 승인은 받지 않습니다")
             self.light.show(who="jarvis", text=STRANGER, ko=KOREAN[STRANGER])
@@ -572,8 +576,12 @@ class Talk:
             self.behind(lambda: self.licence(choice == "approve", card.text, every=True))
         else:
             self.click("%s %d" % (choice, ticket))
-        self.mode = "listening"
+        self.await_answer()
         return True
+
+    def await_answer(self):
+        if self.mode == "listening" and self.pending:
+            self.mode = "thinking"
 
     def click(self, what="click"):
         what, _, ticket = what.partition(" ")

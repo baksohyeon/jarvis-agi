@@ -3,7 +3,7 @@
 
   test/statemachine_test.py [-v] [TEST...]      JARVIS_BIN=DIR tests another copy of bin/
 """
-import contextlib, hashlib, json, importlib.machinery, importlib.util, io, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
+import contextlib, hashlib, json, importlib.machinery, importlib.util, io, itertools, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
 sys.dont_write_bytecode = True
 BIN = os.environ.get("JARVIS_BIN") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin")
 sys.path.insert(0, BIN)
@@ -257,6 +257,50 @@ class Others(Case):
         self.assertFalse(t.sure)
         t.event({"event": "mine"})
         self.assertTrue(t.sure)
+
+
+class Decided(Case):
+    def waiting(self, source, mode, pending):
+        t = self.talk()
+        t.mode, t.pending, t.card = mode, pending, talk.Card(source, "rm -r build")
+        t.seen = t.light.ticket
+        t.watch, t.behind = lambda: None, lambda work: work()
+        t.brain.ask, t.brain.answer, t.gate.answer = lambda *a: True, lambda *a: True, lambda *a: [1]
+        return t
+
+    def test_a_spoken_approval_shows_that_the_work_goes_on(self):
+        for source, pending in (("request", True), ("request", False), ("dialog", True)):
+            with self.subTest(source=source, pending=pending):
+                t = self.waiting(source, "hearing", pending)
+                t.event({"event": "heard", "text": "승인", "cut": ""})
+                self.assertEqual((t.pending, t.mode), (True, "thinking"))
+
+    def test_a_late_approval_shows_it_too(self):
+        t, later = self.waiting("request", "hearing", False), []
+        t.behind = later.append
+        t.event({"event": "heard", "text": "승인", "cut": ""})
+        self.assertEqual(t.mode, "listening")
+        later[0]()
+        self.assertEqual((t.pending, t.mode), (True, "thinking"))
+
+    def test_an_approval_that_does_not_arrive_leaves_him_listening(self):
+        t = self.waiting("request", "hearing", False)
+        t.brain.ask = lambda *a: False
+        t.event({"event": "heard", "text": "승인", "cut": ""})
+        self.assertEqual((t.pending, t.mode), (False, "listening"))
+
+    def test_a_refused_question_ends_the_wait(self):
+        t = self.waiting("dialog", "hearing", True)
+        t.event({"event": "heard", "text": "거절", "cut": ""})
+        self.assertEqual((t.pending, t.mode), (False, "listening"))
+
+    def test_a_written_approval_does_not_switch_him_on(self):
+        for source, mode in itertools.product(("request", "dialog"), ("", "waking")):
+            with self.subTest(source=source, mode=mode):
+                t = self.waiting(source, mode, False)
+                t.light.shown_at = 0
+                t.typed("승인")
+                self.assertEqual((t.mode, t.engine), (mode, None))
 
 
 class UnknownVoice(Case):
