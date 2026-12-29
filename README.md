@@ -17,18 +17,18 @@ Install https://github.com/baksohyeon/jarvis-agi for me. Read llms.txt in that r
 You need a Mac with Apple silicon. Your agent does the rest.
 Apple 칩 Mac만 있으면 나머지는 에이전트가 합니다.
 
-Your coding agent is Jarvis's brain. Claude Code is the one that is tested in daily use. Codex is experimental: installing it without Claude works up to the sign-in, but a full conversation, its tools and approvals have not been confirmed with the real Codex yet.
-당신의 코딩 에이전트가 자비스의 두뇌가 됩니다. 매일 써 본 것은 Claude Code입니다. Codex는 실험 중입니다. Claude 없이 로그인 직전까지 설치되는 것은 확인했지만, 지금 설정의 실제 Codex로 대화와 도구와 승인을 끝까지 확인하지는 못했습니다.
+Your own coding agent is Jarvis's brain. Claude Code is the default and the one used every day. Codex and Grok can sit in too, as experiments. Pick with `bin/brain`, and your agent sorts out the rest from `brains.json`.
+당신의 코딩 에이전트가 자비스의 두뇌가 됩니다. 기본은 매일 쓰는 Claude Code이고, Codex와 Grok도 실험으로 앉힐 수 있습니다. `bin/brain`으로 고르면 나머지는 에이전트가 `brains.json`을 보고 맞춥니다.
 
 | Brain / 두뇌 | Account / 계정 | What it can reach / 닿는 것 | What leaves your Mac / Mac 밖으로 가는 것 |
 |---|---|---|---|
 | Claude Code (default / 기본) | Claude | Commands, files, your connected services / 명령, 파일, 연결된 서비스 | Your voice and text, to Anthropic / 목소리와 글자가 Anthropic으로 |
-| Codex (experimental / 실험 중) | ChatGPT, with no apps connected / 연결된 앱이 없는 ChatGPT | Talk, timers, opening apps / 대화, 타이머, 앱 열기 | Text only, to OpenAI / 글자만 OpenAI로 |
+| Another agent (experimental / 실험 중) | That agent's, with no apps connected / 그 에이전트의 계정, 연결된 앱 없이 | Talk, timers, opening apps, working with agents in Rex / 대화, 타이머, 앱 열기, Rex 에이전트에게 일 맡기기 | Text only, to that agent's company / 글자만 그 회사로 |
 
 ## Good to know / 알아 두세요
 
-- It listens for its name on your Mac. Once you call it, click it or type to it, what you say goes to the company behind the brain you picked, under your account. With Claude Code that is the sound your microphone picks up, including other people nearby, and the text. With Codex, speech is turned into text on your Mac and only that text and the time are sent. Your notes, meetings and errands go to Anthropic with Claude Code. With Codex they are sent only if you turn that on.
-  이름은 이 Mac 안에서만 듣습니다. 부르거나 클릭하거나 글로 써서 깨우면, 한 말이 내가 고른 두뇌의 회사로 내 계정을 통해 갑니다. Claude Code면 옆 사람 말을 포함해 마이크에 들린 소리와 글자가 갑니다. Codex면 이 Mac 안에서 글자로 바꾸고, 그 글자와 지금 시각만 보냅니다. 메모, 회의, 심부름은 Claude Code면 Anthropic으로 가고, Codex면 켰을 때만 보냅니다.
+- It listens for its name on your Mac. Once you call it, click it or type to it, what you say goes to the company behind the brain you picked, under your account. With Claude Code that is the sound your microphone picks up, including other people nearby, and the text. With any other brain, speech is turned into text on your Mac and only that text and the time are sent. Your notes, meetings and errands go to Anthropic with Claude Code. With any other brain they are sent only if you turn that on.
+  이름은 이 Mac 안에서만 듣습니다. 부르거나 클릭하거나 글로 써서 깨우면, 한 말이 내가 고른 두뇌의 회사로 내 계정을 통해 갑니다. Claude Code면 옆 사람 말을 포함해 마이크에 들린 소리와 글자가 갑니다. 다른 두뇌면 이 Mac 안에서 글자로 바꾸고, 그 글자와 지금 시각만 보냅니다. 메모, 회의, 심부름은 Claude Code면 Anthropic으로 가고, 다른 두뇌면 켰을 때만 보냅니다.
 - When it speaks up by itself while on standby, such as with a reminder, it then listens for a while without its name. Speech is turned into text on your Mac then, and only the text is sent.
   대기 중에 알림처럼 스스로 말한 뒤에는 이름을 부르지 않아도 잠시 듣습니다. 이때는 이 Mac 안에서 글자로 바꾸고, 글자만 보냅니다.
 - The conversation is kept as text on your Mac, in `~/.local/share/jarvis-tts/conversation.log`.

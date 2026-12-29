@@ -48,8 +48,10 @@ def install(brain, program):
         pass
     print("두뇌 프로그램을 설치합니다 (설치 후 약 %s)" % brain["size"], flush=True)
     os.makedirs(program, exist_ok=True)
-    if subprocess.run(["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", "--prefix", program, *brain["packages"]]).returncode:
+    if subprocess.run(["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-online", "--prefix", program, *brain["packages"]]).returncode:
         die("두뇌 프로그램을 설치하지 못했습니다. 인터넷을 확인하고 다시 실행하세요")
+    if brain.get("unpack") and subprocess.run(brain["unpack"]).returncode:
+        die("두뇌 프로그램을 풀지 못했습니다. 다시 실행하세요")
     with open(stamp, "w", encoding="utf-8") as f:
         f.write(wanted)
 
