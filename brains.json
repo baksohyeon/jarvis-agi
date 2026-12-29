@@ -21,5 +21,61 @@
         "shows": ["(?m)^apps\\s.*\\sfalse$", "(?m)^plugins\\s.*\\sfalse$", "(?m)^remote_plugin\\s.*\\sfalse$", "(?m)^shell_tool\\s.*\\sfalse$", "(?m)^sleep_tool\\s.*\\sfalse$"]
       }
     }
+  },
+  "grok": {
+    "company": "xAI",
+    "account": "Grok",
+    "size": "200MB",
+    "packages": [
+      "@xai-official/grok@1.0.122"
+    ],
+    "unpack": [
+      "{node}",
+      "-e",
+      "const f=require('fs');f.writeFileSync('{program}/node_modules/@xai-official/grok-darwin-arm64/bin/grok',require('zlib').brotliDecompressSync(f.readFileSync('{program}/node_modules/@xai-official/grok-darwin-arm64/bin/grok.br')),{mode:0o755})"
+    ],
+    "signin": [
+      "{program}/node_modules/@xai-official/grok-darwin-arm64/bin/grok",
+      "login"
+    ],
+    "seat": {
+      "company": "xAI",
+      "command": [
+        "{program}/node_modules/@xai-official/grok-darwin-arm64/bin/grok",
+        "agent",
+        "--no-leader",
+        "--reasoning-effort",
+        "low",
+        "stdio"
+      ],
+      "program": "{program}",
+      "login": "{login}/auth.json",
+      "settings": "GROK_HOME",
+      "hosts": [
+        "api.x.ai",
+        "auth.x.ai",
+        "grok.com",
+        "cli-chat-proxy.grok.com"
+      ],
+      "looks": [
+        "search_tool"
+      ],
+      "files": {
+        "requirements.toml": "[managed_mcps]\nenabled = false\ngateway_tools_enabled = false\n\n[features]\ntelemetry = false\n\n[agent]\nname = \"jarvis\"\n",
+        "agents/jarvis.md": "---\nname: jarvis\ndescription: Jarvis\ntools: search_tool, use_tool\n---\nYou are Jarvis, a voice assistant. Use the jarvis tools for actions.\n"
+      },
+      "proof": {
+        "command": [
+          "{program}/node_modules/@xai-official/grok-darwin-arm64/bin/grok",
+          "inspect"
+        ],
+        "shows": [
+          "(?m)Requirements: .*/requirements\\.toml$",
+          "MCP Servers \\(None\\)",
+          "Plugins \\(None\\)",
+          "(?m)^\\s*└ jarvis\\s"
+        ]
+      }
+    }
   }
 }

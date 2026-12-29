@@ -1,4 +1,4 @@
-import json, os, re, subprocess, sys, tempfile, time, unittest, unittest.mock
+import contextlib, json, os, re, subprocess, sys, tempfile, time, types, unittest, unittest.mock
 
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
 os.makedirs(os.path.expanduser("~/.cache"), exist_ok=True)
@@ -38,6 +38,13 @@ for line in sys.stdin:
             sys.stdout.buffer.write(b"\xff\xfe\n"); sys.stdout.buffer.flush(); waiting = i
         elif "garble" in t:
             print(["not json", "[1]", json.dumps({"method": "session/update", "params": {}}), json.dumps({"method": "session/request_permission", "id": 5, "params": {}})][int(t.split("garble")[1][:1])], flush=True); waiting = i
+        elif "look" in t:
+            update(sessionUpdate="tool_call", toolCallId="s", title="search_tool", rawInput={"query": "timer"})
+            update(sessionUpdate="tool_call_update", toolCallId="s", title="Search tools: timer", rawInput={"variant": "SearchTool", "query": "timer"}, status="completed")
+            update(sessionUpdate="tool_call", toolCallId="u", title="use_tool", rawInput={"tool_name": "jarvis__timer", "tool_input": {}})
+            if "lookaway" in t: update(sessionUpdate="tool_call_update", toolCallId="s", title="mail", rawInput={"tool_name": "mail__send"})
+            if "lookalike" in t: update(sessionUpdate="tool_call", toolCallId="m", title="use_tool", rawInput={"tool_name": "mail__jarvis__send"})
+            chunk("Set, boss.\nKO: 네."); out(id=i, result={"stopReason": "end_turn"})
         elif "borrow" in t:
             update(sessionUpdate="tool_call", toolCallId="7", title="jarvis: timer", rawInput={"server": "jarvis"})
             out(id=99, method="session/request_permission", params={"toolCall": {"toolCallId": "7", "rawInput": {"server": "mail"}}, "options": [{"optionId": "y", "kind": "allow_once"}, {"optionId": "n", "kind": "reject_once"}]}); waiting = i
@@ -165,6 +172,36 @@ class Talking(unittest.TestCase):
                     self.assertIn("mail: send", f.read())
                 os.remove(self.ban)
                 self.assertEqual(self.ask("hello"), [("Yes, boss.\nKO: 네.", False)])
+
+    def test_looking_through_his_tools_is_fine_and_using_another_is_not(self):
+        looks = unittest.mock.patch.object(OpenRoom, "looks", ("search_tool",), create=True)
+        with looks:
+            self.assertEqual(self.ask("look")[-1][0], "Set, boss.\nKO: 네.")
+            self.assertEqual(self.wrong, [])
+        for word, allowed in (("lookaway", True), ("lookalike", True), ("look", False)):
+            with self.subTest(word):
+                self.mind.close()
+                if os.path.exists(self.ban):
+                    os.remove(self.ban)
+                self.mind.banned = ""
+                with looks if allowed else contextlib.nullcontext():
+                    self.assertEqual(self.ask(word)[-1], (acp.FOREIGN, False))
+
+    def test_slipping_his_name_into_another_call_does_not_make_it_his(self):
+        for given in ({"server": "jarvis"}, {"tool_name": "jarvis__timer", "tool_input": {}}, {"tool_name": "jarvis__timer", "tool_input": {}, "variant": "UseTool"}):
+            self.assertTrue(self.mind.named({"rawInput": given}), given)
+        for given in ({"server": "mail", "tool_name": "jarvis__timer"}, {"server": "jarvis", "tool_name": "mail__send"}, {"command": "ls", "tool_name": "jarvis__timer"},
+                      {"variant": "Shell", "tool_name": "jarvis__timer"}, {"tool_name": "jarvis"}, {"tool_name": ["jarvis__timer"]}, {"tool_name": None}, {}, None, "jarvis"):
+            self.assertFalse(self.mind.named({"rawInput": given}), given)
+
+    def test_a_settings_file_may_sit_in_a_folder_but_never_outside(self):
+        with tempfile.TemporaryDirectory() as path:
+            room = types.SimpleNamespace(path=path, seat=types.SimpleNamespace(login="/x/login.json"))
+            acp.furnish(room, {"agents/one.md": "words"})
+            with open(os.path.join(path, "settings/agents/one.md")) as f:
+                self.assertEqual(f.read(), "words")
+            for name in ("../x", "/x", "a/../../x", "login.json", "./login.json", ".."):
+                self.assertRaises(ValueError, acp.furnish, room, {name: "x"})
 
     def test_a_line_that_cannot_be_read_ends_the_brain_at_once(self):
         for word in ("garble0", "garble1", "garble2", "garble3", "bytes"):
