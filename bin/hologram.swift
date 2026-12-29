@@ -524,33 +524,6 @@ Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     state.hover = overSphere(p)
     window.ignoresMouseEvents = !(state.hover || overCard(p) || overQuestion(p))
 }
-func icon(_ path: String) {
-    window.level = .init(Int(CGWindowLevelForKey(.desktopWindow)) - 1)
-    metal.framebufferOnly = false; metal.autoResizeDrawable = false; metal.drawableSize = .init(width: 1840, height: 1840)
-    state.mode = "listening"; state.level = 0.35
-    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-        metal.isPaused = true
-        guard let shot = metal.currentDrawable?.texture else { exit(1) }
-        renderer.draw(in: metal)
-        Thread.sleep(forTimeInterval: 0.3)
-        let row = shot.width * 4
-        var bytes = [UInt8](repeating: 0, count: row * shot.height)
-        shot.getBytes(&bytes, bytesPerRow: row, from: MTLRegionMake2D(0, 0, shot.width, shot.height), mipmapLevel: 0)
-        for i in stride(from: 3, to: bytes.count, by: 4) { bytes[i] = 255 }
-        let space = CGColorSpace(name: CGColorSpace.sRGB)!, layout = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        let orb = CGContext(data: &bytes, width: shot.width, height: shot.height, bitsPerComponent: 8, bytesPerRow: row, space: space, bitmapInfo: layout)!.makeImage()!
-        let page = CGContext(data: nil, width: 1024, height: 1024, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: layout)!
-        page.addEllipse(in: .init(x: 42, y: 42, width: 940, height: 940))
-        page.clip()
-        let night = CGGradient(colorsSpace: space, colors: [CGColor(red: 0.03, green: 0.13, blue: 0.21, alpha: 1), CGColor(red: 0.0, green: 0.02, blue: 0.05, alpha: 1)] as CFArray, locations: [0, 1])!
-        page.drawRadialGradient(night, startCenter: .init(x: 512, y: 512), startRadius: 0, endCenter: .init(x: 512, y: 512), endRadius: 560, options: .drawsAfterEndLocation)
-        page.setBlendMode(.plusLighter)
-        page.draw(orb, in: .init(x: 512 - 890, y: 512 - 890, width: 1780, height: 1780))
-        try? NSBitmapImageRep(cgImage: page.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
-        exit(0)
-    }
-}
-if let path = ProcessInfo.processInfo.environment["HOLOGRAM_ICON"] { icon(path) }
 if ProcessInfo.processInfo.environment["HOLOGRAM_STALL"] != nil {
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { metal.isPaused = true }
     for t in [1.2, 3.2] { DispatchQueue.main.asyncAfter(deadline: .now() + t) { FileHandle.standardError.write("frames at \(t) s: \(renderer.frames)\n".data(using: .utf8)!) } }
