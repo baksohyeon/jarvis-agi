@@ -941,8 +941,8 @@ class Talk:
         elif kind == "error":
             self.note(e["text"])
         elif kind == "heard":
+            self.company = (self.company or self.called_out) and called(e["text"]) is None
             self.called_out = False
-            self.company = self.company and called(e["text"]) is None
             self.heard(e["text"], e["cut"])
 
     def leave_out(self):

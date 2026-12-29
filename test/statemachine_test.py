@@ -173,6 +173,16 @@ class Others(Case):
         t.dictate()
         self.assertEqual((t.mode, did), ("listening", []))
 
+    def test_cutting_into_an_announcement_keeps_the_microphone_on_this_mac(self):
+        for words, allowed in (("tell me more about that", False), ("그만", False), ("자비스, 더 말해 줘", True)):
+            with self.subTest(words):
+                t, did = self.awake("standby")
+                t.event({"event": "speaking", "text": "Boss, x is done."})
+                t.event({"event": "speech", "over": True})
+                t.event({"event": "heard", "text": words, "cut": "Boss, x"})
+                t.dictate()
+                self.assertEqual("dictate" in did, allowed)
+
     def test_an_announced_card_can_be_answered(self):
         t, did = self.awake("standby")
         t.card = talk.Card("request", "rm -r build")
