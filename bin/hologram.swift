@@ -540,12 +540,12 @@ func icon(_ path: String) {
         let space = CGColorSpace(name: CGColorSpace.sRGB)!, layout = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         let orb = CGContext(data: &bytes, width: shot.width, height: shot.height, bitsPerComponent: 8, bytesPerRow: row, space: space, bitmapInfo: layout)!.makeImage()!
         let page = CGContext(data: nil, width: 1024, height: 1024, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: layout)!
-        page.addPath(CGPath(roundedRect: .init(x: 100, y: 100, width: 824, height: 824), cornerWidth: 186, cornerHeight: 186, transform: nil))
+        page.addEllipse(in: .init(x: 42, y: 42, width: 940, height: 940))
         page.clip()
         let night = CGGradient(colorsSpace: space, colors: [CGColor(red: 0.03, green: 0.13, blue: 0.21, alpha: 1), CGColor(red: 0.0, green: 0.02, blue: 0.05, alpha: 1)] as CFArray, locations: [0, 1])!
         page.drawRadialGradient(night, startCenter: .init(x: 512, y: 512), startRadius: 0, endCenter: .init(x: 512, y: 512), endRadius: 560, options: .drawsAfterEndLocation)
         page.setBlendMode(.plusLighter)
-        page.draw(orb, in: .init(x: 512 - 640, y: 512 - 640, width: 1280, height: 1280))
+        page.draw(orb, in: .init(x: 512 - 890, y: 512 - 890, width: 1780, height: 1780))
         try? NSBitmapImageRep(cgImage: page.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
         exit(0)
     }
