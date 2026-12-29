@@ -286,24 +286,21 @@ struct Card: View {
             }
         }
         .font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading).padding(16)
-        .background(.black.opacity(0.76)).background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(LinearGradient(colors: [ice.opacity(0.8), ice.opacity(0.1), ice.opacity(0.45)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+        .modifier(Pane(radius: 26, dim: 0.34))
         .environment(\.colorScheme, .dark)
     }
 }
 
-struct Corners: Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let l = 16.0, c = 14.0
-        for (x, y, dx, dy) in [(r.minX, r.minY, 1.0, 1.0), (r.maxX, r.minY, -1.0, 1.0), (r.maxX, r.maxY, -1.0, -1.0), (r.minX, r.maxY, 1.0, -1.0)] {
-            p.move(to: .init(x: x, y: y + dy * (c + l)))
-            p.addLine(to: .init(x: x, y: y + dy * c))
-            p.addQuadCurve(to: .init(x: x + dx * c, y: y), control: .init(x: x, y: y))
-            p.addLine(to: .init(x: x + dx * (c + l), y: y))
+struct Pane: ViewModifier {
+    let radius: Double, dim: Double
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if #available(macOS 26.0, *) {
+            content.background(shape.fill(.black.opacity(dim))).glassEffect(.regular, in: shape)
+                .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.42), .white.opacity(0.08), .white.opacity(0.2)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8).allowsHitTesting(false))
+        } else {
+            content.background(.black.opacity(dim)).background(.ultraThinMaterial).clipShape(shape).overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
         }
-        return p
     }
 }
 
@@ -311,15 +308,13 @@ struct Choice: ButtonStyle {
     let main: Bool
     @ObservedObject var s = state
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous), me = main ? "approve" : "deny", lit = s.over == me || configuration.isPressed
-        return configuration.label.font(.system(size: 13, weight: main ? .semibold : .regular))
-            .foregroundStyle(main ? .white : .white.opacity(lit ? 0.95 : 0.7))
-            .frame(maxWidth: .infinity).frame(height: 38)
-            .background(shape.fill(main ? AnyShapeStyle(LinearGradient(colors: [ice.opacity(lit ? 0.52 : 0.36), ice.opacity(lit ? 0.3 : 0.16)], startPoint: .top, endPoint: .bottom)) : AnyShapeStyle(.white.opacity(lit ? 0.1 : 0.045))))
-            .overlay(shape.strokeBorder(main ? ice.opacity(lit ? 1 : 0.75) : .white.opacity(0.14), lineWidth: 1))
-            .shadow(color: main ? ice.opacity(lit ? 0.55 : 0.28) : .clear, radius: lit ? 14 : 9)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1).contentShape(shape)
-            .onHover { s.over = $0 ? me : s.over == me ? "" : s.over }.animation(.easeOut(duration: 0.15), value: lit)
+        let me = main ? "approve" : "deny", lit = s.over == me
+        return configuration.label.font(.system(size: 15, weight: main ? .semibold : .medium)).foregroundStyle(.white)
+            .frame(maxWidth: .infinity).frame(height: 44)
+            .background(Capsule().fill(main ? Color(red: 0.05, green: 0.56, blue: 0.86).opacity(lit ? 1 : 0.9) : .white.opacity(lit ? 0.24 : 0.15)))
+            .scaleEffect(configuration.isPressed ? 0.96 : 1).contentShape(Capsule())
+            .onHover { s.over = $0 ? me : s.over == me ? "" : s.over }
+            .animation(.spring(duration: 0.25), value: configuration.isPressed).animation(.easeOut(duration: 0.15), value: lit)
     }
 }
 
@@ -327,34 +322,27 @@ struct Approval: View {
     @ObservedObject var s = state
     let text: String
     var body: some View {
-        let cut = text.range(of: "\n\n"), from = cut.map { String(text[..<$0.lowerBound]) } ?? "", ask = cut.map { String(text[$0.upperBound...]) } ?? text
-        let glass = RoundedRectangle(cornerRadius: 14, style: .continuous), long = s.askFull > 200
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Circle().fill(ice).frame(width: 6, height: 6).shadow(color: ice, radius: 5)
-                Text(from.isEmpty ? "JARVIS" : from).font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(ice).lineLimit(1).truncationMode(.middle)
-                Spacer(minLength: 12)
-                Text("승인 대기").font(.system(size: 11)).foregroundStyle(.white.opacity(0.5)).fixedSize()
-            }
-            Text("이대로 할까요, 보스?").font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
+        let cut = text.range(of: "\n\n"), from = cut.map { String(text[..<$0.lowerBound]) } ?? "Jarvis", ask = cut.map { String(text[$0.upperBound...]) } ?? text
+        let long = s.askFull > 200
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("이대로 할까요, 보스?").font(.system(size: 19, weight: .semibold)).foregroundStyle(.white)
+                Text(from).font(.system(size: 13)).foregroundStyle(.white.opacity(0.65)).lineLimit(1).truncationMode(.middle)
+            }.padding(.horizontal, 6)
             ScrollView {
-                Text(ask).font(.system(size: 12, design: .monospaced)).lineSpacing(3.5).foregroundStyle(.white.opacity(0.88))
-                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+                Text(ask).font(.system(size: 12, design: .monospaced)).lineSpacing(4).foregroundStyle(.white.opacity(0.92))
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(14)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.askFull = $0 }
             }
             .frame(height: min(200, s.askFull)).scrollDisabled(!long)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(ice.opacity(0.055)))
-            .overlay(alignment: .bottom) { if long { LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom).frame(height: 26).allowsHitTesting(false) } }
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: long ? 0.84 : 1), .init(color: .black.opacity(long ? 0.12 : 1), location: 1)], startPoint: .top, endPoint: .bottom))
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.black.opacity(0.26)))
             HStack(spacing: 10) {
-                Button("거절") { answer("deny") }.buttonStyle(Choice(main: false)).frame(width: 130)
+                Button("거절") { answer("deny") }.buttonStyle(Choice(main: false))
                 Button("승인") { answer("approve") }.buttonStyle(Choice(main: true))
             }
         }
-        .padding(18)
-        .background(LinearGradient(colors: [Color(red: 0.03, green: 0.09, blue: 0.13).opacity(0.93), Color(red: 0.01, green: 0.025, blue: 0.04).opacity(0.95)], startPoint: .top, endPoint: .bottom))
-        .clipShape(glass).overlay(glass.strokeBorder(ice.opacity(0.18), lineWidth: 1))
-        .overlay(Corners().stroke(ice.opacity(0.9), style: .init(lineWidth: 1.5, lineCap: .round)).shadow(color: ice.opacity(0.7), radius: 4).allowsHitTesting(false))
+        .padding(18).modifier(Pane(radius: 34, dim: 0.34))
     }
 }
 
@@ -366,7 +354,7 @@ struct Words: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.cardFull = $0 }
                 .onTapGesture { s.card = "" }
         }
-        .id(s.card).frame(width: 460).frame(maxHeight: s.cardFull).clipShape(RoundedRectangle(cornerRadius: 12))
+        .id(s.card).frame(width: 460).frame(maxHeight: s.cardFull).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { s.cardRect = $0 }
         .offset(x: s.shift).transition(.scale(scale: 0.86).combined(with: .opacity))
     }
@@ -380,8 +368,8 @@ struct Words: View {
                 if !s.ko.isEmpty { Text(s.ko).font(.system(size: 21)).foregroundStyle(.white.opacity(0.95)) }
             }
             .lineLimit(5).multilineTextAlignment(.center)
-                .padding(.horizontal, 18).padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.black.opacity(0.8)))
+                .padding(.horizontal, 22).padding(.vertical, 12)
+                .modifier(Pane(radius: 26, dim: 0.34))
                 .frame(maxWidth: 560).offset(x: s.wideShift).transition(.opacity)
         }
     }
