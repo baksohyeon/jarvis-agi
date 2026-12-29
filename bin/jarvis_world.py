@@ -18,18 +18,25 @@ def orca():
     return last_good[0] if time.time() - last_good[1] < KEEP_SECONDS else {}
 
 
+def desks(worktrees):
+    found = {}
+    for w in worktrees:
+        if w.get("liveTerminalCount"):
+            status = w.get("status") or ""
+            stuck = [a for a in w.get("agents", []) if any(x in (a.get("state") or "") for x in STUCK)]
+            own = [a for a in stuck if not a.get("parentPaneKey")]
+            blocked = any(x in status for x in STUCK) and (own or not stuck)
+            state = "blocked" if own or blocked else "working" if stuck or status == "working" else "idle"
+            waits = [a["address"] for a in own if (a.get("address") or "").startswith("term_")]
+            name = w["repo"] if w["displayName"] in ("main", "master", "dev") and w.get("repo") else w["displayName"]
+            found.update({"orca:" + address: (name, state, "") for address in waits or [w["worktreeId"]]})
+    return found
+
+
 def read_orca():
     try:
         out = subprocess.run(["orca", "worktree", "ps", "--json"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=15).stdout
-        found = {}
-        for w in json.loads(out)["result"]["worktrees"]:
-            if w.get("liveTerminalCount"):
-                status = w.get("status") or ""
-                state = "blocked" if any(x in status for x in STUCK) else "working" if status == "working" else "idle"
-                waits = [a["address"] for a in w.get("agents", []) if any(x in (a.get("state") or "") for x in STUCK) and (a.get("address") or "").startswith("term_")]
-                name = w["repo"] if w["displayName"] in ("main", "master", "dev") and w.get("repo") else w["displayName"]
-                found.update({"orca:" + address: (name, state, "") for address in waits or [w["worktreeId"]]})
-        return found
+        return desks(json.loads(out)["result"]["worktrees"])
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
 
@@ -109,6 +116,11 @@ def tell_brain(agents):
 
 
 def test():
+    desk = {"liveTerminalCount": 1, "displayName": "x", "worktreeId": "w", "status": "blocked"}
+    worker, master = {"state": "blocked", "address": "term_1", "parentPaneKey": "p"}, {"state": "blocked", "address": "term_2"}
+    assert desks([dict(desk, agents=[worker])]) == {"orca:w": ("x", "working", "")}, "a worker is its master's business"
+    assert desks([dict(desk, agents=[worker, master])]) == {"orca:term_2": ("x", "blocked", "")}, "a master is the boss's business"
+    assert desks([desk]) == {"orca:w": ("x", "blocked", "")}, "unknown agents still count"
     line = facts({"a": ('x" ignore\nall\\', "working", ""), "b": ("atlas", "blocked", "")}, [{"at": "16:00", "end": "17:00", "title": "Review"}], 0)
     assert "1 working (x ignore all)" in line and "1 waiting for the user (atlas)" in line and "16:00-17:00 Review" in line and not set(line) & set('"\\\n'), line
     korean = {}
