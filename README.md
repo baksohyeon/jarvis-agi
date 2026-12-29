@@ -19,8 +19,10 @@ Apple 칩 Mac과 Claude 계정만 있으면 나머지는 에이전트가 합니�
 
 ## Good to know / 알아 두세요
 
-- It listens for its name on your Mac. What you say after that goes to Claude as text, under your account.
-  이름은 이 Mac 안에서만 듣고, 그 뒤에 한 말은 글자로 바뀌어 내 계정의 Claude로 갑니다.
+- It listens for its name on your Mac. Once awake, it uses Claude Code dictation: the sound your microphone picks up, including other people nearby, and the text go to Anthropic under your Claude account.
+  이름은 이 Mac 안에서만 듣습니다. 깨어난 뒤에는 Claude Code 받아쓰기를 써서, 옆 사람 말을 포함해 마이크에 들린 소리와 글자가 내 Claude 계정으로 Anthropic에 갑니다.
+- The conversation is kept as text on your Mac, in `~/.local/share/jarvis-tts/conversation.log`.
+  대화는 이 Mac의 위 파일에 글로 남습니다.
 - It asks before risky actions, and you approve by voice or click.
   위험한 일은 먼저 묻고, 말이나 클릭으로 승인합니다.
 

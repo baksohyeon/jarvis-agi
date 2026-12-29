@@ -1,6 +1,6 @@
 # jarvis-agi
 
-> A voice assistant for macOS on Apple silicon. Wake name "Jarvis" or "자비스", local speech recognition and voice, a hologram with subtitles, and Claude Code as its brain. This file is for the agent that installs or configures it. Speak with the user in their own language.
+> A voice assistant for macOS on Apple silicon. Wake name "Jarvis" or "자비스", a local wake word and voice, Claude Code dictation, a hologram with subtitles, and Claude Code as its brain. This file is for the agent that installs or configures it. Speak with the user in their own language.
 
 ## Install
 
@@ -8,7 +8,7 @@
 2. Run `bin/setup --check` and read what is missing. It needs Claude Code signed in, `brew install uv ffmpeg tmux`, and `xcode-select --install`. Ask before installing Homebrew or the Xcode tools.
 3. Tell the user that the next step downloads about 8 GB and needs about 10 GB of disk space. Then run `bin/setup`. It is safe to run again after a failure.
 4. Play the voice: `afplay ~/.local/share/jarvis-tts/voice/ref.wav`. Ask whether the user likes it. See "Voice" to change it.
-5. Run `bin/jarvis --app`. macOS asks for the microphone, and only the user can allow it.
+5. Before the microphone is allowed, tell the user: the name is heard on this Mac only, but once Jarvis is awake, the sound from the microphone, including other people nearby, and the text go to Anthropic under their Claude account. The conversation is also kept as text in `~/.local/share/jarvis-tts/conversation.log`. Then run `bin/jarvis --app`. macOS asks for the microphone, and only the user can allow it.
 6. Ask how to address the user, which languages they speak and what they work on. Write the answers into `jarvis-notes.md`. Put no secrets in it. Git ignores this file.
 7. Offer to enrol the user's voice. See "Owner". Without this step Jarvis obeys anyone.
 8. Ask the user to say "Jarvis, what time is it?" Check the answer in `~/.local/share/jarvis-tts/conversation.log`. Do not report success before you see it there.
