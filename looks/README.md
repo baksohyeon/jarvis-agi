@@ -25,7 +25,9 @@ A point-cloud core inside wide rings, with the voice drawn around its equator. S
 
 ![Gimbal](gimbal.jpg)
 
-`ironman1.swift` can replace the running hologram, as `llms.txt` describes. `atom.swift` and `gimbal.swift` are studies from an earlier version and lack the newer cards. Move their shader and shapes into `bin/hologram.swift` to use them.
+All three are studies from an earlier version. Do not run them in place of the hologram: clicking to approve does not work with them. To use one, move its shader and shapes into `bin/hologram.swift`.
+
+셋 다 이전 버전으로 만든 시안입니다. 홀로그램 대신 바로 실행하지 마세요. 클릭으로 승인할 수 없습니다. 쓰려면 셰이더와 모양을 `bin/hologram.swift`로 옮기세요.
 
 Draw a sheet yourself, without opening a window:
 
