@@ -19,9 +19,10 @@ Memory use was about 9 GB on an M4 Max with 64 GB. Smaller Macs are not measured
 ## Brain
 
 - Claude Code is the default. It has the user's shell, files and connected services.
-- Codex is experimental. Tell the user before they choose it: the install is confirmed up to the sign-in, but conversation, tools and approvals are not yet confirmed with the real Codex in this setup. To use it: `bin/brain codex`, then restart Jarvis. It gets a sign-in of its own, so the user's own Codex stays signed in. It runs in a macOS sandbox, cannot read the user's files, and has only Jarvis's own tools: timers and opening apps. It has no calendar, mail or Slack yet, and it does not look around by itself.
+- Codex is experimental. Tell the user before they choose it: real Codex has been verified for conversation, timers, opening apps, and local Rex delegation. To use it: `bin/brain codex`, then restart Jarvis. It gets a sign-in of its own, so the user's own Codex stays signed in. It runs in a macOS sandbox, cannot read the user's files, and gets its tools from Jarvis's local tool desk. It has no calendar, mail or Slack yet, and it does not look around by itself.
 - The ChatGPT account must have no apps connected, such as Slack or mail. Those run on OpenAI's servers, where neither the sandbox nor Jarvis's approval reaches. Before the sign-in, tell the user this. If they have only one account, they can disconnect its apps in the ChatGPT settings, which also disconnects them for their normal ChatGPT.
 - At every start Jarvis also checks that its own Codex settings turn connectors off, and refuses to start the brain otherwise. That is a second lock, not a replacement for a clean account.
+- Time, simple numeric timers, and Rex agent-list requests are handled on the Mac. Other requests use the Codex session.
 - If the brain reaches for a tool that is not Jarvis's, it is switched off and stays off until the user runs `bin/brain codex` again. That happens when the call begins, so it limits the damage and does not rule it out.
 - `jarvis-notes.md`, the next meetings, open errands, battery and agent status stay on this Mac. Only if the user wants Jarvis to know them, run `bin/brain codex --share-notes`, which sends them to OpenAI.
 - Back to the default: `bin/brain --reset`. What is missing: `bin/brain --check`.
@@ -51,7 +52,7 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - Other looks, and how to design a new one with several agents: `looks/README.md`
 - Another hologram: move the shader and shapes of a file in `looks/` into `bin/hologram.swift`, then run `bin/setup`. Do not run a file in `looks/` in its place, because clicking to approve does not work there.
 - Calendar and mail, with Claude Code only: the user connects them there with `/mcp`.
-- Rex and Orca are optional. With them, Jarvis shows approval requests from other coding agents.
+- Rex and Orca are optional. With them, Jarvis shows approval requests from other coding agents. With the local Rex CLI, the Codex brain can also list Rex agents, start a new one, send a task to an existing agent whose input is ready, and read its recent output.
 
 ## Problems
 

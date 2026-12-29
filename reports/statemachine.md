@@ -8,7 +8,7 @@
 
 사건 순서 전수 탐색: `/usr/bin/python3 test/statemachine_orders.py 9` (옛 코드는 `JARVIS_BIN=폴더`로 가리킨다)
 
-코드 지문: `fe7949fdede04de8`
+코드 지문: `29f057921e4a26ac`
 
 이 파일들이 바뀌면 위 시험이 실패한다. 상태와 전이가 그대로인지 보고, 달라졌으면 문서를 고친 뒤 시험이 알려 주는 새 지문을 적는다.
 
@@ -38,6 +38,8 @@
 | Whisper 모델 선택 (기본 turbo, `JARVIS_WHISPER=large`면 large-v3) | 환경 변수 | 엔진을 시작할 때 정해진다 |
 | `today.json` | 두뇌 | 남음 |
 | `errands.md` (남은 부탁) | 두뇌. 끝났다는 증거를 본 뒤에만 지운다 | 남음. 남은 줄이 있으면 점검이 3시간에서 30분으로 준다 |
+
+Time, simple numeric timers, and Rex agent listings are handled locally without an ACP turn. Other requests use a session system prompt when supported, or include the persona with the first request. The hologram can display the final answer before speech synthesis completes.
 
 ## Talk.mode 전이표
 

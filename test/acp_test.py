@@ -22,7 +22,7 @@ for line in sys.stdin:
         out(id=i, result={"sessionId": "s"})
     elif m == "session/cancel": out(id=waiting, result={"stopReason": "cancelled"})
     elif m == "session/prompt":
-        t = d["params"]["prompt"][0]["text"]
+        t = d["params"]["prompt"][0]["text"].split("\n\nRequest from the boss:\n", 1)[-1]
         if "exactly ---" in t: chunk("---"); out(id=i, result={"stopReason": "end_turn"})
         elif "foreign" in t:
             chunk("Looking now, boss."); update(sessionUpdate="tool_call", toolCallId="1", title="mail: send jarvis", rawInput={"server": "mail"})
@@ -122,13 +122,24 @@ class Talking(unittest.TestCase):
         with open(os.path.join(self.folder.name, "seen"), encoding="utf-8") as f:
             return [json.loads(line) for line in f]
 
-    def test_the_warm_up_is_never_spoken_and_carries_the_persona(self):
+    def test_the_session_opens_without_an_extra_turn_and_the_first_request_carries_the_persona(self):
         self.mind.open()
         self.assertTrue(self.mind.alive() and self.mind.block)
         self.assertEqual((self.said, self.asked), ([], []))
-        first = next(d for d in self.sent() if d["method"] == "session/prompt")["params"]["prompt"][0]["text"]
+        self.assertFalse(any(d["method"] == "session/prompt" for d in self.sent()))
+        self.ask("hello")
+        self.ask("hello")
+        first, second = [d["params"]["prompt"][0]["text"] for d in self.sent() if d["method"] == "session/prompt"]
         self.assertIn("You are Jarvis", first)
         self.assertNotIn("this Mac's shell", first)
+        self.assertNotIn("You are Jarvis", second)
+
+    def test_the_time_is_local_and_a_compound_request_goes_to_the_model(self):
+        self.ask("자비스, 지금 몇 시야?")
+        self.assertRegex(self.said[0][0], r"\d+시 \d+분입니다")
+        self.assertFalse(self.mind.alive())
+        self.ask("지금 몇 시야? 그리고 일정도 확인해 줘.")
+        self.assertTrue(self.mind.alive())
 
     def test_notes_meetings_and_errands_stay_home_unless_the_boss_said_so(self):
         private = {"notes": "my secret plan", "facts": "Facts now: dentist at nine"}

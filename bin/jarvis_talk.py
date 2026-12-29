@@ -881,6 +881,8 @@ class Talk:
                 self.rest()
             elif self.say(said):
                 self.spoke = True
+                if self.mode == "thinking" and not self.pending:
+                    self.light.show(who="jarvis", text=said, ko=ko)
             elif self.mode:
                 self.note("음성으로 말하지 못했습니다")
                 self.rest()
