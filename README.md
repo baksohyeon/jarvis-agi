@@ -41,9 +41,14 @@ bin/jarvis --app
 |---|---|
 | Character and rules | `jarvis.md` |
 | What it knows about you | `jarvis-notes.md`, made on first start |
-| Its voice | `bin/setup --voice sample.wav "the words in the sample"` |
+| Its voice | `bin/setup --voice sample.wav "the words in the sample"`, or `bin/setup --voice jarvis` for the default |
+| Another hologram | `xcrun swiftc -O -o ~/.local/share/jarvis-tts/hologram looks/ironman1.swift` |
 | Whose voice it obeys | `bin/converse --enroll one.wav two.wav` (16 kHz, mono, 16 bit) |
 
-Use a voice sample only if you have the right to use that voice.
+## The voice
 
-This is a personal fan project. It is not connected with Marvel or Disney.
+No voice is stored in this repository. `bin/setup` downloads [jgkawell/jarvis](https://huggingface.co/jgkawell/jarvis) from Hugging Face and makes a short sample that the speech model follows. Its author published the files under MIT and describes them as emulating JARVIS from the Marvel films. That licence covers the files. It does not give you rights to the actor's voice or the character, so choose another voice before you publish recordings or sell anything.
+
+## Licence
+
+[GPL-3.0](LICENSE). You may use, change, share and sell it. If you distribute a changed version, share its source under the same licence. This is a personal fan project. It is not connected with Marvel or Disney.

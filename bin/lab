@@ -28,13 +28,23 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
 
 def build():
     os.makedirs(os.path.dirname(BINARY), exist_ok=True)
+    sources = [os.path.join(HERE, n + ".swift") for n in ("lab", "world", "fleet", "tactical", "planet", "vitals", "helios")]
+    if os.path.exists(BINARY) and os.path.getmtime(BINARY) >= max(os.path.getmtime(s) for s in sources + [os.path.abspath(__file__)]):
+        return
     with open(APP + "/Contents/Info.plist", "w", encoding="utf-8") as f:
         f.write(PLIST)
     if not os.path.exists(HOME + "/earth.bin"):
         subprocess.run([os.path.join(HERE, "earth.py"), HOME + "/earth.bin"], check=True)
     main = os.path.join(HOME, "main.swift")
     shutil.copy(os.path.join(HERE, "lab.swift"), main)
-    subprocess.run(["xcrun", "swiftc", "-suppress-warnings", "-O", "-o", BINARY, main, os.path.join(HERE, "world.swift")], check=True)
+    part = BINARY + ".part"
+    try:
+        subprocess.run(["xcrun", "swiftc", "-suppress-warnings", "-O", "-o", part, main] + sources[1:], check=True)
+        os.replace(part, BINARY)
+    finally:
+        for stray in (part, main):
+            if os.path.exists(stray):
+                os.remove(stray)
     subprocess.run(["codesign", "--force", "--sign", "-", APP], check=True, capture_output=True)
 
 

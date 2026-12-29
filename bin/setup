@@ -30,10 +30,31 @@ FILES=(
 )
 LAB_APP="$HOME_TTS/lab/Jarvis Lab.app/Contents/MacOS/lab"
 JARVIS_APP=$HOME/Applications/Jarvis.app/Contents/MacOS/Jarvis
+VOICE=https://huggingface.co/jgkawell/jarvis/resolve/37f8763122312665f091d1fc760abaf1f79b02cc/en/en_GB/jarvis/high
+VOICE_FILES=(
+  "jarvis-high.onnx 9791877d9c099fabbf30be2825e011451c39b3431e21e81e866f5b6507e72993"
+  "jarvis-high.onnx.json d0b8772d81c1da2fcdfd79e90bff027f46f040450e1deb89b43a9f6b1946c5a7"
+)
+film_voice() {
+  local work file name sum
+  work=$(mktemp -d) || return 1
+  echo "자비스 목소리를 내려받아 견본을 만듭니다 (114MB, huggingface.co/jgkawell/jarvis)"
+  for file in "${VOICE_FILES[@]}"; do
+    read -r name sum <<<"$file"
+    curl -fL --progress-bar -o "$work/$name" "$VOICE/$name" && matches "$work/$name" "$sum" || { rm -r "$work"; return 1; }
+  done
+  uvx --quiet --python 3.12 --from piper-tts==1.9.2 piper -m "$work/jarvis-high.onnx" -f "$work/ref.wav" -- "$REF_TEXT" >/dev/null && [[ -s $work/ref.wav ]] || { rm -r "$work"; return 1; }
+  mv "$work/ref.wav" "$HOME_TTS/voice/ref.wav"
+  printf '%s\n' "$REF_TEXT" >"$HOME_TTS/voice/ref.txt"
+  rm -r "$work"
+}
 matches() { [[ -f $1 && $(shasum -a 256 "$1" | cut -d' ' -f1) == "$2" ]]; }
 intact() { matches "$HOME_TTS/$1" "$2"; }
 built() { [[ -x $HOME_TTS/$1 && ! $HERE/$1.swift -nt $HOME_TTS/$1 ]]; }
-lab_built() { [[ -x $LAB_APP && -s $HOME_TTS/lab/earth.bin && ! $HERE/lab.swift -nt $LAB_APP && ! $HERE/world.swift -nt $LAB_APP ]]; }
+lab_built() {
+  [[ -x $LAB_APP && -s $HOME_TTS/lab/earth.bin ]] || return 1
+  local name; for name in lab world fleet tactical planet vitals helios; do [[ ! $HERE/$name.swift -nt $LAB_APP ]] || return 1; done
+}
 model_dir() { printf '%s/models--%s' "$HUB" "${1//\//--}"; }
 pinned() { [[ -f $(model_dir "$1")/refs/main && $(<"$(model_dir "$1")/refs/main") == "$2" ]]; }
 weights() {
@@ -97,9 +118,14 @@ check() {
 
 if [[ ${1:-} == --check ]]; then check; exit "$bad"; fi
 if [[ ${1:-} == --voice ]]; then
-  [[ $# -eq 3 && -s $2 && -n $3 ]] || die "사용법: setup --voice 견본.wav '견본에서 말하는 문장'"
+  [[ ${2:-} == jarvis || ( $# -eq 3 && -s $2 && -n $3 ) ]] || die "사용법: setup --voice jarvis 또는 setup --voice 견본.wav '견본에서 말하는 문장'"
   mkdir -p "$HOME_TTS/voice"
   for old in ref.wav ref.txt; do [[ ! -e $HOME_TTS/voice/$old ]] || cp "$HOME_TTS/voice/$old" "$HOME_TTS/voice/$old.before"; done
+  if [[ $2 == jarvis ]]; then
+    film_voice || die "자비스 목소리를 받지 못했습니다. 인터넷을 확인하고 다시 실행하세요"
+    echo "자비스 목소리로 바꿨습니다. 자비스를 다시 켜면 적용됩니다"
+    exit 0
+  fi
   ffmpeg -v error -y -i "$2" -ac 1 -ar 24000 -f wav "$HOME_TTS/voice/ref.wav.part" || die "소리 파일을 읽지 못했습니다: $2"
   mv "$HOME_TTS/voice/ref.wav.part" "$HOME_TTS/voice/ref.wav"
   printf '%s\n' "$3" >"$HOME_TTS/voice/ref.txt"
@@ -134,8 +160,11 @@ done
 
 if [[ ! -s $HOME_TTS/voice/ref.wav || ! -s $HOME_TTS/voice/ref.txt ]]; then
   [[ -s $HOME_TTS/voice/ref.txt ]] || printf '%s\n' "$REF_TEXT" >"$HOME_TTS/voice/ref.txt"
-  say -v Daniel -o "$HOME_TTS/voice/ref.wav.part" --file-format=WAVE --data-format=LEI16@24000 -f "$HOME_TTS/voice/ref.txt" || die "목소리 견본(ref.wav)을 만들지 못했습니다"
-  mv "$HOME_TTS/voice/ref.wav.part" "$HOME_TTS/voice/ref.wav"
+  film_voice || {
+    echo "자비스 목소리를 받지 못해 macOS의 Daniel로 견본을 만듭니다. 나중에 $HERE/setup --voice jarvis 로 바꿀 수 있습니다"
+    say -v Daniel -o "$HOME_TTS/voice/ref.wav.part" --file-format=WAVE --data-format=LEI16@24000 -f "$HOME_TTS/voice/ref.txt" || die "목소리 견본(ref.wav)을 만들지 못했습니다"
+    mv "$HOME_TTS/voice/ref.wav.part" "$HOME_TTS/voice/ref.wav"
+  }
 fi
 
 for name in duplex hologram; do

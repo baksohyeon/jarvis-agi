@@ -37,20 +37,25 @@ func sunOverhead(_ now: Date) -> SIMD3<Double> {
 
 struct Agent { var id = "", name = "", state = "", text = "" }
 struct Meeting { var at = 0.0, end = 0.0, title = "" }
+let iceRGB = ice.usingColorSpace(.deviceRGB)!, warmRGB = warm.usingColorSpace(.deviceRGB)!
+let grey = NSColor(white: 0.8, alpha: 1), soft = NSColor(white: 0.92, alpha: 1), dim = NSColor(white: 0.3, alpha: 1), whiteRGB = NSColor(white: 1, alpha: 1)
 
 final class Satellite {
-    let root = SCNNode(), shell: SCNNode, core: SCNNode, beam: SCNNode, pulse: SCNNode, tag = CATextLayer(), sub = CATextLayer()
+    let root = SCNNode(), ship = Ship(), base: SCNNode, beam: SCNNode, pulse: SCNNode, tag = CATextLayer(), sub = CATextLayer()
     var agent: Agent, place: SIMD3<Float>, to: SIMD3<Float>, seed = Float.random(in: 0...6), skins: [SCNMaterial] = [], leaving = false, glow: Float = 0
+    var down: Float = 0, worked = false
+    var glowSent: Float = .nan, tintSent: NSColor?, shadeSent: Float = .nan, beamSent: Float = .nan
+    var tagPaint: (CGRect, NSColor, Float) = (.null, .clear, .nan), subPaint: (CGRect, NSColor, Float) = (.null, .clear, .nan)
+    lazy var shaded: [SCNMaterial] = skins.filter { $0.shaderModifiers != nil }
+    lazy var flat: [SCNMaterial] = skins.filter { $0.shaderModifiers == nil }
     init(_ a: Agent, _ start: SIMD3<Float>) {
         agent = a; place = start; to = start
-        let box = SCNSphere(radius: 0.115); box.segmentCount = 6; box.isGeodesic = true
-        shell = drawn(box, ice)
-        core = SCNNode(geometry: SCNSphere(radius: 0.03)); core.geometry!.materials = [light(.white, 0.9)]
-        let ring = SCNNode(geometry: SCNTorus(ringRadius: 0.19, pipeRadius: 0.0022)); ring.geometry!.materials = [light(ice, 0.55)]
+        let pad = SCNTorus(ringRadius: 0.09, pipeRadius: 0.004); pad.ringSegmentCount = 32; pad.pipeSegmentCount = 6
+        base = SCNNode(geometry: pad); base.geometry!.materials = [light(ice, 0.45)]
         beam = SCNNode(geometry: SCNCylinder(radius: 0.0016, height: 1)); beam.geometry!.materials = [light(ice, 0.3)]
         pulse = SCNNode(geometry: SCNSphere(radius: 0.014)); pulse.geometry!.materials = [light(.white, 0.9)]
-        [shell, core, ring].forEach(root.addChildNode)
-        root.enumerateHierarchy { n, _ in self.skins += n.geometry?.materials ?? [] }
+        root.addChildNode(ship.root)
+        skins = ship.skins
         for (t, size, w) in [(tag, 14.0, NSFont.Weight.medium), (sub, 12.0, .regular)] {
             t.font = NSFont.systemFont(ofSize: size, weight: w); t.fontSize = size; t.contentsScale = 2; t.alignmentMode = .center; t.truncationMode = .end
         }
@@ -61,11 +66,16 @@ final class World {
     static let R: Float = 15
     let root = SCNNode(), globe = SCNNode(), face = CALayer(), spin = SCNNode()
     let center = SIMD3<Float>(0, -16.35, -5.5), eye = SIMD3<Float>(0, 0, 5.2)
-    var sats: [String: Satellite] = [:], order: [String] = [], beacons: [(SCNNode, CATextLayer, Meeting)] = [], lit: [SCNMaterial] = [], sunAt = Date.distantPast
-    let clock = CATextLayer(), day = CATextLayer(), now = SCNNode(geometry: SCNCylinder(radius: 0.004, height: 1)), t0 = Date()
+    var sats: [String: Satellite] = [:], order: [String] = [], lit: [SCNMaterial] = [], sunAt = Date.distantPast
+    lazy var tactical = Tactical(self)
+    let clock = CATextLayer(), day = CATextLayer(), now = SCNNode(geometry: SCNCylinder(radius: 0.004, height: 1)), t0 = Date(), star = VitalsStar([0, 2.35, -1.6])
     var shown: Float = 0, want: Float = 1
+    var shownSent: Float = .nan, clockAt = Date.distantPast
+    let hourStamp = DateFormatter(), dateStamp = DateFormatter()
 
     init() {
+        hourStamp.locale = Locale(identifier: "ko_KR"); hourStamp.dateFormat = "H:mm"
+        dateStamp.locale = Locale(identifier: "ko_KR"); dateStamp.dateFormat = "M월 d일 EEEE"
         root.simdPosition = center
         let sea = SCNSphere(radius: CGFloat(Self.R) * 0.998); sea.segmentCount = 160
         let m = SCNMaterial(); m.lightingModel = .constant; m.shaderModifiers = [.fragment: air]; m.writesToDepthBuffer = true
@@ -89,7 +99,7 @@ final class World {
             }
         }
         root.addChildNode(globe)
-        now.geometry!.materials = [light(.white, 0.8)]; root.addChildNode(now)
+        now.geometry!.materials = [light(.white, 0.8)]; root.addChildNode(now); root.addChildNode(star.root)
         for (t, size, w) in [(clock, 64.0, NSFont.Weight.ultraLight), (day, 17.0, .light)] { t.font = NSFont.systemFont(ofSize: size, weight: w); t.fontSize = size; t.contentsScale = 2; t.foregroundColor = NSColor(white: 1, alpha: 0.92).cgColor; face.addSublayer(t) }
     }
     func aim(_ t: Float) {
@@ -97,9 +107,9 @@ final class World {
         let toEye = simd_normalize(eye - center), tilt = atan2(toEye.z, toEye.y)
         globe.simdOrientation = simd_quatf(angle: tilt - 0.47, axis: [1, 0, 0]) * simd_quatf(angle: -(90 - lat) * .pi / 180, axis: [1, 0, 0])
             * simd_quatf(angle: -(lon + 7 * sin(t * 0.013)) * .pi / 180, axis: [0, 1, 0])
-        if Date().timeIntervalSince(sunAt) > 20 { sunAt = Date() }
-        let s = SIMD3<Float>(sunOverhead(Date())), w = globe.simdOrientation.act(s)
-        for m in lit { m.setValue(SCNVector3(m.shaderModifiers?[.geometry] != nil ? s : w), forKey: "sun") }
+        let now = Date()
+        if now.timeIntervalSince(sunAt) > 0.05 { sunAt = now; let s = SIMD3<Float>(sunOverhead(now)), w = globe.simdOrientation.act(s)
+            for m in lit { m.setValue(SCNVector3(m.shaderModifiers?[.geometry] != nil ? s : w), forKey: "sun") } }
     }
     func horizon(_ angle: Float, _ height: Float) -> SIMD3<Float> {
         let d = simd_distance(eye, center), n = (eye - center) / d, R = Self.R
@@ -108,29 +118,19 @@ final class World {
         return (c + (up * cos(angle) + side * sin(angle)) * r) * (1 + height / R)
     }
     func hour(_ h: Double) -> Float { Float(max(7, min(23, h)) - 14.5) * 0.047 }
+    var hours: Double { let c = Calendar.current.dateComponents([.hour, .minute], from: Date()); return Double(c.hour!) + Double(c.minute!) / 60 }
     func set(_ o: Json) {
         if let list = o["agents"] as? [Json] {
             let found = list.prefix(14).map { Agent(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "", state: $0["state"] as? String ?? "", text: $0["text"] as? String ?? "") }
             for a in found {
                 if let s = sats[a.id] { if s.agent.state != a.state && a.state == "blocked" { play("pick") }; s.agent = a; s.leaving = false } else {
                     let s = Satellite(a, [0, 0, 0]); s.place = horizon(Float.random(in: -0.6...0.6), 0.2)
-                    root.addChildNode(s.root); root.addChildNode(s.beam); root.addChildNode(s.pulse); face.addSublayer(s.tag); face.addSublayer(s.sub); sats[a.id] = s; order.append(a.id)
+                    root.addChildNode(s.root); root.addChildNode(s.base); root.addChildNode(s.beam); root.addChildNode(s.pulse); face.addSublayer(s.tag); face.addSublayer(s.sub); sats[a.id] = s; order.append(a.id)
                 }
             }
             for (id, s) in sats where !found.contains(where: { $0.id == id }) { s.leaving = true }
         }
-        if let list = o["events"] as? [Json] {
-            beacons.forEach { $0.0.removeFromParentNode(); $0.1.removeFromSuperlayer() }
-            beacons = list.prefix(12).compactMap { e in
-                func h(_ k: String) -> Double? { let p = (e[k] as? String ?? "").split(separator: ":").compactMap { Double($0) }; return p.count == 2 ? p[0] + p[1] / 60 : nil }
-                guard let at = h("at") else { return nil }
-                let node = SCNNode(geometry: SCNCylinder(radius: 0.012, height: 1)), t = CATextLayer()
-                node.geometry!.materials = [light(warm, 0.9)]
-                t.font = NSFont.systemFont(ofSize: 13); t.fontSize = 13; t.contentsScale = 2; t.alignmentMode = .center; t.truncationMode = .end; t.string = "\(e["at"] as! String)\n\(e["title"] as? String ?? "")"
-                root.addChildNode(node); face.addSublayer(t)
-                return (node, t, Meeting(at: at, end: h("end") ?? at + 1, title: e["title"] as? String ?? ""))
-            }
-        }
+        if let list = o["events"] as? [Json] { tactical.set(list) }
     }
     func stand(_ n: SCNNode, _ a: SIMD3<Float>, _ b: SIMD3<Float>) {
         n.simdPosition = (a + b) / 2
@@ -142,50 +142,94 @@ final class World {
         shown += (want - shown) * (1 - exp(-3 * dt))
         aim(t)
         root.simdPosition = center - [0, (1 - shown) * 3.2, 0]
-        func put(_ l: CATextLayer, _ p: SIMD3<Float>, _ dy: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: NSColor, _ alpha: Float) {
+        let still = abs(shown - shownSent) < 1e-4
+        func put(_ l: CATextLayer, _ p: SIMD3<Float>, _ dy: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: NSColor, _ alpha: Float, _ seen: inout (CGRect, NSColor, Float)) {
             let q = view.projectPoint(SCNVector3(root.simdPosition + p))
-            l.frame = CGRect(x: q.x - w / 2, y: q.y + dy, width: w, height: h); l.foregroundColor = color.cgColor; l.opacity = alpha * shown
+            let r = CGRect(x: q.x - w / 2, y: q.y + dy, width: w, height: h), a = alpha * shown
+            if r != seen.0 { l.frame = r; seen.0 = r }
+            if color !== seen.1 { l.foregroundColor = color.cgColor; seen.1 = color }
+            if a != seen.2 { l.opacity = a; seen.2 = a }
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        let f = DateFormatter(); f.locale = Locale(identifier: "ko_KR"); f.dateFormat = "H:mm"
-        clock.string = f.string(from: Date()); f.dateFormat = "M월 d일 EEEE"; day.string = f.string(from: Date())
+        star.step(dt, t)
+        let stamp = Date()
+        if stamp.timeIntervalSince(clockAt) > 1 {
+            clockAt = stamp
+            clock.string = hourStamp.string(from: stamp); day.string = dateStamp.string(from: stamp)
+        }
         let size = view.bounds.size
         clock.frame = CGRect(x: 56, y: size.height - 170, width: 400, height: 78); day.frame = CGRect(x: 60, y: size.height - 196, width: 400, height: 24)
-        clock.opacity = shown; day.opacity = shown
+        if !still { clock.opacity = shown; day.opacity = shown; shownSent = shown }
         let live = order.filter { sats[$0] != nil }, n = Float(max(1, live.count))
+        var slots: [(String, Float)] = [], flying: [(String, Float)] = []
         for (i, id) in live.enumerated() {
+            let s = sats[id]!, st = s.agent.state, at = order.firstIndex(of: id) ?? 0
+            if st == "working" || st == "blocked" || st == "error" { s.worked = true; slots.append((id, (n == 1 ? 0 : (Float(i) / (n - 1) - 0.5) * min(1.02, 0.17 * n)) + 0.012 * sin(t * 0.21 + s.seed))) }
+            else if s.worked { flying.append((id, -0.42 + 0.17 * Float(at % 6))) }
+            else { slots.append((id, -0.42 + 0.17 * Float(at % 6))) }
+        }
+        for (id, a) in slots {
             let s = sats[id]!, st = s.agent.state, stuck = st == "blocked" || st == "error", busy = st == "working"
-            let span: Float = min(1.02, 0.17 * n), a = (n == 1 ? 0 : (Float(i) / (n - 1) - 0.5) * span) + 0.012 * sin(t * 0.21 + s.seed)
-            s.to = horizon(a, (i % 2 == 0 ? 1.15 : 1.95) + 0.05 * sin(t * 0.7 + s.seed))
+            s.to = horizon(a, (busy || stuck ? 1.15 : 0.16) + 0.05 * sin(t * 0.7 + s.seed))
             if stuck { s.to += simd_normalize(eye - center - s.to) * 1.9 }
+            s.down += (0 - s.down) * k
             s.place += (s.to - s.place) * k
             s.glow += ((s.leaving ? 0 : 1) - s.glow) * k
             s.root.simdPosition = s.place
-            s.root.simdOrientation = simd_quatf(angle: t * (busy ? 1.2 : 0.25) + s.seed, axis: simd_normalize([0.3, 1, 0.12]))
-            let beat = stuck ? 0.65 + 0.35 * sin(t * 4) : busy ? 1 : 0.42, tint = (stuck ? warm : ice).usingColorSpace(.deviceRGB)!
-            for m in s.skins {
-                if m.shaderModifiers != nil { m.setValue(Float(beat) * s.glow * 1.3, forKey: "glow"); m.setValue(SCNVector3(tint.redComponent, tint.greenComponent, tint.blueComponent), forKey: "tint") }
-                else { m.multiply.contents = tint.blended(withFraction: CGFloat(1 - Float(beat) * s.glow), of: .black) }
+            s.root.simdOrientation = simd_quatf(angle: stuck ? 0 : -0.5 + 0.35 * sin(t * 0.6 + s.seed), axis: [1, 0, 0])
+            let beat = stuck ? 0.65 + 0.35 * sin(t * 4) : busy ? 1 : 0.42, tint = stuck ? warmRGB : iceRGB
+            let glow = Float(beat) * s.glow * 1.3
+            if glow != s.glowSent || tint !== s.tintSent {
+                s.glowSent = glow; s.tintSent = tint
+                for m in s.shaded { m.setValue(glow, forKey: "glow"); m.setValue(SCNVector3(tint.redComponent, tint.greenComponent, tint.blueComponent), forKey: "tint") }
             }
+            let shade = Float(beat) * s.glow
+            if shade != s.shadeSent {
+                s.shadeSent = shade
+                for m in s.flat { m.multiply.contents = tint.blended(withFraction: CGFloat(1 - shade), of: .black) }
+            }
+            s.ship.step(t, s.glow, busy, stuck, s.down, s.seed)
             let foot = simd_normalize(s.place) * Self.R
             stand(s.beam, foot, s.place)
-            s.beam.geometry!.firstMaterial!.multiply.contents = tint.blended(withFraction: CGFloat(1 - s.glow * (busy || stuck ? 1 : 0.35)), of: .black)
+            s.base.simdPosition = s.place
+            s.base.simdOrientation = simd_quatf(angle: t * 0.4 + s.seed, axis: [0, 1, 0])
+            let beam = s.glow * (busy || stuck ? 1 : 0.35)
+            if beam != s.beamSent { s.beamSent = beam; s.beam.geometry!.firstMaterial!.multiply.contents = tint.blended(withFraction: CGFloat(1 - beam), of: .black) }
             let along = (t * 0.45 + s.seed).truncatingRemainder(dividingBy: 1)
             s.pulse.isHidden = !busy; s.pulse.simdPosition = simd_mix(foot, s.place, SIMD3(repeating: along))
             if s.tag.string as? String != s.agent.name { s.tag.string = s.agent.name }
             let words = stuck ? (st == "blocked" ? "승인을 기다립니다" : "문제가 생겼습니다") : s.agent.text
             if s.sub.string as? String != words { s.sub.string = words }
-            put(s.tag, s.place, 42, 230, 20, stuck ? warm : .white, s.glow * (busy || stuck ? 1 : 0.6)); put(s.sub, s.place, 25, 230, 17, NSColor(white: 0.8, alpha: 1), s.glow * (busy || stuck ? 0.8 : 0))
-            if s.leaving && s.glow < 0.03 { [s.root, s.beam, s.pulse].forEach { $0.removeFromParentNode() }; [s.tag, s.sub].forEach { $0.removeFromSuperlayer() }; sats[id] = nil; order.removeAll { $0 == id } }
+            put(s.tag, s.place, 42, 230, 20, stuck ? warm : .white, s.glow * (busy || stuck ? 1 : 0.6), &s.tagPaint)
+            put(s.sub, s.place, 25, 230, 17, grey, s.glow * (busy || stuck ? 0.8 : 0), &s.subPaint)
+            if s.leaving && s.glow < 0.03 { [s.root, s.base, s.beam, s.pulse].forEach { $0.removeFromParentNode() }; [s.tag, s.sub].forEach { $0.removeFromSuperlayer() }; sats[id] = nil; order.removeAll { $0 == id } }
         }
-        let c = Calendar.current.dateComponents([.hour, .minute], from: Date()), h = Double(c.hour!) + Double(c.minute!) / 60
+        for (id, a) in flying {
+            let s = sats[id]!
+            s.to = horizon(a, 0.16)
+            s.down += (1 - s.down) * k
+            s.place += (s.to - s.place) * k
+            s.glow += ((s.leaving ? 0 : 1) - s.glow) * k
+            s.root.simdPosition = s.place
+            s.root.simdOrientation = simd_quatf(angle: 0.55 + 0.3 * s.down, axis: [1, 0, 0])
+            let shade = s.glow * (1 - 0.5 * s.down)
+            if shade != s.shadeSent { s.shadeSent = shade; for m in s.flat { m.multiply.contents = iceRGB.blended(withFraction: CGFloat(1 - shade), of: .black) } }
+            s.ship.step(t, s.glow, false, false, s.down, s.seed)
+            stand(s.beam, simd_normalize(s.place) * Self.R, s.place)
+            s.base.simdPosition = s.place
+            s.base.simdOrientation = simd_quatf(angle: t * 0.4 + s.seed, axis: [0, 1, 0])
+            let beam = s.glow * 0.35
+            if beam != s.beamSent { s.beamSent = beam; s.beam.geometry!.firstMaterial!.multiply.contents = iceRGB.blended(withFraction: CGFloat(1 - beam), of: .black) }
+            s.pulse.isHidden = true
+            if s.tag.string as? String != s.agent.name { s.tag.string = s.agent.name }
+            if s.sub.string as? String != s.agent.text { s.sub.string = s.agent.text }
+            put(s.tag, s.place, 42, 230, 20, .white, s.glow * (1 - 0.6 * s.down), &s.tagPaint)
+            put(s.sub, s.place, 25, 230, 17, grey, 0, &s.subPaint)
+            if s.leaving && s.glow < 0.03 { [s.root, s.base, s.beam, s.pulse].forEach { $0.removeFromParentNode() }; [s.tag, s.sub].forEach { $0.removeFromSuperlayer() }; sats[id] = nil; order.removeAll { $0 == id } }
+        }
+        let h = hours
         stand(now, horizon(hour(h), 0), horizon(hour(h), 0.42))
-        for (node, text, e) in beacons {
-            let past = e.end < h, soon = e.at - h < 0.5 && !past, high: Float = past ? 0.12 : soon ? 0.62 + 0.05 * sin(t * 3) : 0.4
-            stand(node, horizon(hour(e.at), 0), horizon(hour(e.at), high))
-            node.geometry!.firstMaterial!.multiply.contents = NSColor(white: past ? 0.3 : 1, alpha: 1)
-            put(text, horizon(hour(e.at), high), 6, 150, 36, soon ? warm : NSColor(white: 0.92, alpha: 1), past ? 0 : 0.95)
-        }
+        tactical.step(t, h, view, shown)
         CATransaction.commit()
     }
 }
