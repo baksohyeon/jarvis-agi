@@ -10,7 +10,7 @@
 4. Play the voice: `afplay ~/.local/share/jarvis-tts/voice/ref.wav`. Ask whether the user likes it. See "Voice" to change it.
 5. Before the microphone is allowed, tell the user: the name is heard on this Mac only, but once Jarvis is awake, the sound from the microphone, including other people nearby, and the text go to Anthropic under their Claude account. The conversation is also kept as text in `~/.local/share/jarvis-tts/conversation.log`. Then run `bin/jarvis --app`. macOS asks for the microphone, and only the user can allow it.
 6. Ask how to address the user, which languages they speak and what they work on. Write the answers into `jarvis-notes.md`. Put no secrets in it. Git ignores this file.
-7. Offer to enrol the user's voice. See "Owner". Without this step Jarvis obeys anyone.
+7. Offer to enrol the user's voice. See "Owner". Without this step Jarvis obeys anyone it hears, and may take their word as approval.
 8. Ask the user to say "Jarvis, what time is it?" Check the answer in `~/.local/share/jarvis-tts/conversation.log`. Do not report success before you see it there.
 
 Memory use was about 9 GB on an M4 Max with 64 GB. Smaller Macs are not measured.
@@ -46,7 +46,7 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - What is missing: `bin/setup --check`
 - App log: `~/Library/Logs/jarvis.log`
 - No reaction to the name: check the microphone permission and the input device in System Settings.
-- Keep the approval gate `bin/jarvis_gate.py` on. It holds risky actions until the user approves them.
+- Keep the approval gate `bin/jarvis_gate.py` on. It holds only the short list in that file, such as `rm -r` and forced pushes. It is not a sandbox: other commands and connectors can run without asking, and the user's own Claude Code settings, deny rules and hooks are not loaded. Tell the user this before the first start.
 
 ## Changing the code
 
