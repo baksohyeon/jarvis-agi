@@ -1,0 +1,8 @@
+#!/bin/sh
+cat > /dev/null
+battery=$(pmset -g batt | sed -n 's/.*[^0-9]\([0-9]*%\); \([a-zA-Z ]*\);.*/\1 \2/p' | head -1)
+disk=$(df -H / | awk 'NR == 2 { print $4 "B" }')
+errands=$(grep '^- ' "${JARVIS_ERRANDS:-$HOME/.local/share/jarvis-tts/errands.md}" 2>/dev/null | head -8 | tr '\n' ';' | tr -d '"\\\000-\037' | cut -c1-900)
+facts=$(tr -d '"\\\n\t' < "$HOME/.local/share/jarvis-tts/now.txt" 2>/dev/null)
+printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Facts now: %s. Battery %s. Free disk %s. %s Open errands: %s"}}\n' \
+  "$(LC_ALL=C date '+%A %Y-%m-%d %H:%M')" "$battery" "$disk" "$facts" "${errands:-none}"

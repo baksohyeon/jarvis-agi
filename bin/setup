@@ -1,0 +1,163 @@
+#!/bin/bash
+set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
+HERE=$(cd "$(dirname "$0")" && pwd)
+HOME_TTS=$HOME/.local/share/jarvis-tts
+VAD=https://raw.githubusercontent.com/snakers4/silero-vad/v6.0/src/silero_vad/data/silero_vad.onnx
+SPEAKER=https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+HUB=${HF_HUB_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}/hub}
+MODELS=(
+  "mlx-community/whisper-large-v3-turbo a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb 1.6GB weights.safetensors"
+  "mlx-community/whisper-large-v3-mlx 49e6aa286ad60c14352c404340ded53710378a11 3.1GB weights.npz"
+  "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit e7dd0585652209fa0d7783659aad4e8a324de11c 3.1GB model.safetensors speech_tokenizer/model.safetensors"
+)
+PACKAGES=(mlx==0.33.0
+mlx-whisper==0.4.3
+numpy==2.5.5
+onnxruntime==1.32.0
+sherpa-onnx==2.0.4)
+VOICE_PACKAGES=(Jinja2==3.1.6 MarkupSafe==3.0.4 PyYAML==6.0.5 Pygments==2.21.1 annotated-doc==0.0.7 annotated-types==0.9.0
+anyio==4.16.0 certifi==2026.11.20 cffi==2.1.1 charset-normalizer==3.5.3 click==8.5.1 filelock==4.7.0 fsspec==2026.9.0 h11==0.16.0
+hf-xet==1.8.2 httpcore2==2.18.2 httpx2==2.18.2 huggingface_hub==2.8.0 idna==3.22 kernels==0.19.3 markdown-it-py==4.4.0 mdurl==0.1.2
+miniaudio==1.73 mlx-audio==0.6.13 mlx-metal==0.33.0 mlx==0.33.0 numpy==2.5.5 packaging==26.4 pycparser==3.12 pydantic==2.14.4
+pydantic_core==2.50.5 regex==2026.12.31 requests==2.34.2 rich==15.0.0 safetensors==0.8.0 scipy==1.18.1 sentencepiece==0.2.3
+shellingham==1.5.4 sounddevice==0.5.6 tokenizers==0.23.3 tomlkit==0.15.3 tqdm==4.70.2 transformers==5.27.1 truststore==0.10.5
+typer==0.30.1 typing-inspection==0.4.5 typing_extensions==4.16.0 urllib3==2.8.1)
+REF_TEXT="Good evening, boss. All systems are running normally. I have taken the liberty of reviewing your calendar for tomorrow, and it appears you have been rather optimistic."
+FILES=(
+  "silero_vad.onnx 597d30b3ec076608d059477bb14cfeffdf951bf5cae370d38f65d33bbfe82004 2MB $VAD"
+  "speaker.onnx 53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b 28MB $SPEAKER"
+)
+LAB_APP="$HOME_TTS/lab/Jarvis Lab.app/Contents/MacOS/lab"
+JARVIS_APP=$HOME/Applications/Jarvis.app/Contents/MacOS/Jarvis
+matches() { [[ -f $1 && $(shasum -a 256 "$1" | cut -d' ' -f1) == "$2" ]]; }
+intact() { matches "$HOME_TTS/$1" "$2"; }
+built() { [[ -x $HOME_TTS/$1 && ! $HERE/$1.swift -nt $HOME_TTS/$1 ]]; }
+lab_built() { [[ -x $LAB_APP && -s $HOME_TTS/lab/earth.bin && ! $HERE/lab.swift -nt $LAB_APP && ! $HERE/world.swift -nt $LAB_APP ]]; }
+model_dir() { printf '%s/models--%s' "$HUB" "${1//\//--}"; }
+pinned() { [[ -f $(model_dir "$1")/refs/main && $(<"$(model_dir "$1")/refs/main") == "$2" ]]; }
+weights() {
+  local dir file; dir=$(model_dir "$1")/snapshots/$2; shift 2
+  for file in "$@"; do [[ -f $dir/$file ]] || return 1; done
+}
+installed() {
+  local python=$1; shift
+  "$python" -I -B -c 'import sys
+from importlib.metadata import version
+sys.exit(any(version(n) != v for n, v in (p.split("==") for p in sys.argv[1:])))' "$@" >/dev/null 2>&1
+}
+voice_pins() {
+  if [[ -s $HOME_TTS/voice/requirements.txt ]]; then grep -E '^[^#[:space:]]+==' "$HOME_TTS/voice/requirements.txt"
+  else printf '%s\n' "${VOICE_PACKAGES[@]}"; fi
+}
+enrolled() {
+  "$HOME_TTS/bin/python" -I -B -c 'import sys, numpy as np
+a = np.load(sys.argv[1])
+sys.exit(not (a.shape == (192,) and np.isfinite(a).all()))' "$HOME_TTS/owner.npy" >/dev/null 2>&1
+}
+bad=0
+ok() { printf '  ok   %s\n' "$1"; }
+no() { printf '  없음 %s\n' "$1"; bad=1; }
+todo() { printf '  직접 %s\n' "$1"; }
+has() { if command -v "$1" >/dev/null; then ok "$1"; else no "$1 ($2)"; fi; }
+die() { echo "$1" >&2; exit 1; }
+
+check() {
+  [[ $(uname -m) == arm64 ]] && ok "Apple Silicon" || no "Apple Silicon Mac이 필요합니다"
+  has claude "Claude Code"; has uv "brew install uv"; has ffmpeg "brew install ffmpeg"; has tmux "brew install tmux"
+  if xcrun --find swiftc >/dev/null 2>&1; then ok swiftc; else no "swiftc (xcode-select --install)"; fi
+  local file path sum size url name repo revision files pins
+  for file in "${FILES[@]}"; do
+    read -r path sum size url <<<"$file"
+    if intact "$path" "$sum"; then ok "$path"; else no "$path (손상되었거나 없음)"; fi
+  done
+  for name in duplex hologram; do
+    if built "$name"; then ok "$name"; else no "$name (다시 빌드 필요)"; fi
+  done
+  if installed "$HOME_TTS/bin/python" "${PACKAGES[@]}" &&
+    "$HOME_TTS/bin/python" -I -B -c 'import mlx_whisper, onnxruntime, sherpa_onnx' >/dev/null 2>&1
+  then ok "음성 인식과 합성 패키지"; else no "음성 인식과 합성 패키지"; fi
+  pins=$(voice_pins)
+  if installed "$HOME_TTS/voice/bin/python" $pins; then ok "목소리 생성 환경 (voice/)"; else no "목소리 생성 환경 (voice/)"; fi
+  if [[ -s $HOME_TTS/voice/ref.wav && -s $HOME_TTS/voice/ref.txt ]]; then ok "목소리 견본 (voice/ref.wav, ref.txt)"; else no "목소리 견본 (voice/ref.wav, ref.txt)"; fi
+  for file in "${MODELS[@]}"; do
+    read -r repo revision size files <<<"$file"
+    if ! weights "$repo" "$revision" $files; then no "모델 $repo ($size, 다 받지 않음)"
+    elif ! pinned "$repo" "$revision"; then no "모델 $repo (refs/main이 고정한 버전이 아님)"
+    else ok "모델 $repo"; fi
+  done
+  if lab_built; then ok "바탕화면 작업실 (lab)"; else no "바탕화면 작업실 (lab, 다시 빌드 필요)"; fi
+  if "$HERE/converse" --test >/dev/null 2>&1; then ok "대화 엔진 자체 점검"; else no "대화 엔진 자체 점검"; fi
+  if [[ -x $JARVIS_APP && ! $HERE/launcher.swift -nt $JARVIS_APP ]]; then ok "Jarvis.app"
+  else todo "Jarvis.app 만들고 열기: $HERE/jarvis --app"; fi
+  if [[ ! -f $HOME_TTS/owner.npy ]]; then todo "목소리 등록(안 하면 누구 목소리에나 반응): $HERE/converse --enroll 녹음1.wav 녹음2.wav ... (16kHz 모노 16비트)"
+  elif enrolled; then ok "목소리 등록 (owner.npy)"
+  else no "목소리 등록 파일이 망가짐: owner.npy를 옮겨 두고 다시 등록"; fi
+}
+
+if [[ ${1:-} == --check ]]; then check; exit "$bad"; fi
+if [[ ${1:-} == --voice ]]; then
+  [[ $# -eq 3 && -s $2 && -n $3 ]] || die "사용법: setup --voice 견본.wav '견본에서 말하는 문장'"
+  mkdir -p "$HOME_TTS/voice"
+  for old in ref.wav ref.txt; do [[ ! -e $HOME_TTS/voice/$old ]] || cp "$HOME_TTS/voice/$old" "$HOME_TTS/voice/$old.before"; done
+  ffmpeg -v error -y -i "$2" -ac 1 -ar 24000 -f wav "$HOME_TTS/voice/ref.wav.part" || die "소리 파일을 읽지 못했습니다: $2"
+  mv "$HOME_TTS/voice/ref.wav.part" "$HOME_TTS/voice/ref.wav"
+  printf '%s\n' "$3" >"$HOME_TTS/voice/ref.txt"
+  echo "목소리를 바꿨습니다. 자비스를 다시 켜면 적용됩니다"
+  exit 0
+fi
+[[ $# -eq 0 ]] || die "사용법: setup [--check | --voice 견본.wav '견본에서 말하는 문장']"
+for need in uv ffmpeg tmux; do command -v "$need" >/dev/null || die "먼저 설치하세요: brew install $need"; done
+xcrun --find swiftc >/dev/null 2>&1 || die "먼저 설치하세요: xcode-select --install"
+mkdir -p "$HOME_TTS/voices" "$HOME_TTS/voice"
+
+[[ -x $HOME_TTS/bin/python ]] || uv venv --allow-existing --python 3.12 "$HOME_TTS"
+if ! installed "$HOME_TTS/bin/python" "${PACKAGES[@]}"; then
+  echo "음성 인식 패키지를 설치합니다 (설치 후 약 1.3GB)"
+  uv pip install --quiet --python "$HOME_TTS/bin/python" "${PACKAGES[@]}" || die "패키지 설치에 실패했습니다. 인터넷을 확인하고 다시 실행하세요"
+fi
+[[ -s $HOME_TTS/voice/requirements.txt ]] || printf '%s\n' "${VOICE_PACKAGES[@]}" >"$HOME_TTS/voice/requirements.txt"
+[[ -x $HOME_TTS/voice/bin/python ]] || uv venv --allow-existing --python 3.12 "$HOME_TTS/voice"
+if ! installed "$HOME_TTS/voice/bin/python" $(voice_pins); then
+  echo "목소리 생성 패키지를 설치합니다 (설치 후 약 500MB)"
+  uv pip install --quiet --python "$HOME_TTS/voice/bin/python" -r "$HOME_TTS/voice/requirements.txt" || die "목소리 생성 패키지 설치에 실패했습니다"
+fi
+
+for file in "${FILES[@]}"; do
+  read -r path sum size url <<<"$file"
+  intact "$path" "$sum" && continue
+  echo "내려받습니다: $path ($size)"
+  curl -fL --progress-bar -o "$HOME_TTS/$path.part" "$url" || die "내려받지 못했습니다: $url"
+  matches "$HOME_TTS/$path.part" "$sum" || die "내려받은 파일이 예상과 다릅니다: $path.part"
+  mv "$HOME_TTS/$path.part" "$HOME_TTS/$path"
+done
+
+if [[ ! -s $HOME_TTS/voice/ref.wav || ! -s $HOME_TTS/voice/ref.txt ]]; then
+  [[ -s $HOME_TTS/voice/ref.txt ]] || printf '%s\n' "$REF_TEXT" >"$HOME_TTS/voice/ref.txt"
+  say -v Daniel -o "$HOME_TTS/voice/ref.wav.part" --file-format=WAVE --data-format=LEI16@24000 -f "$HOME_TTS/voice/ref.txt" || die "목소리 견본(ref.wav)을 만들지 못했습니다"
+  mv "$HOME_TTS/voice/ref.wav.part" "$HOME_TTS/voice/ref.wav"
+fi
+
+for name in duplex hologram; do
+  built "$name" || xcrun swiftc -suppress-warnings -O -o "$HOME_TTS/$name" "$HERE/$name.swift" || die "$name 빌드에 실패했습니다"
+done
+if ! lab_built; then
+  [[ -s $HOME_TTS/lab/earth.bin ]] || echo "바탕화면 지구 자료를 내려받습니다 (Natural Earth, 약 7MB)"
+  "$HERE/lab" --build || die "바탕화면 작업실(lab) 빌드에 실패했습니다"
+fi
+
+for file in "${MODELS[@]}"; do
+  read -r repo revision size files <<<"$file"
+  if ! weights "$repo" "$revision" $files; then
+    echo "모델을 내려받습니다: $repo ($size)"
+    "$HOME_TTS/bin/python" -I -B -c 'import sys
+from huggingface_hub import snapshot_download
+snapshot_download(sys.argv[1], revision=sys.argv[2])' "$repo" "$revision" >/dev/null ||
+      die "모델을 내려받지 못했습니다: $repo. 다시 실행하면 이어서 받습니다"
+    weights "$repo" "$revision" $files || die "모델 파일이 빠져 있습니다: $repo"
+  fi
+  pinned "$repo" "$revision" || { mkdir -p "$(model_dir "$repo")/refs"; printf '%s' "$revision" >"$(model_dir "$repo")/refs/main"; }
+done
+
+check
+exit "$bad"

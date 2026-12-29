@@ -1,0 +1,658 @@
+#!/bin/sh
+"exec" "/bin/sh" "-c" 'exec "$HOME/.local/share/jarvis-tts/bin/python" "$0" "$@"' "$0" "$@"
+import hashlib, collections, difflib, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, warnings, wave, traceback
+os.environ["HF_HUB_OFFLINE"] = "1"
+warnings.filterwarnings("ignore")
+import numpy as np
+import onnxruntime
+import jarvis_talk
+
+HOME = os.path.expanduser("~/.local/share/jarvis-tts")
+HERE = os.path.dirname(os.path.realpath(__file__))
+NAME_MODEL = "mlx-community/whisper-large-v3-turbo"
+WHISPER = "mlx-community/whisper-large-v3-mlx"
+FRAME = 512
+START, START_BARGE = 4, 7
+SURE, SURE_BARGE = .5, .7
+DRAFT_FRAMES, END_FRAMES = 9, 20
+QUICK_FRAMES, LONG_FRAMES = 12, 44
+UNFINISHED = re.compile(r"(을|를|는데|은데|인데|하고|이랑|에서|에게|한테|부터|까지|처럼|보다|으로|면서|지만|니까|려고|거나|다가|는|은|의|랑|고|서|면|음|어+|그|저|좀|and|but|the|a|to|of|for|with|so|um|uh)[,.…\s]*$", re.I)
+FINISHED = re.compile(r"(줘|줘요|주세요|해라|하자|가자|할까|될까|을까|까요|있어|없어|했어|됐어|이야|거야|뭐야|어때|습니다|니다|세요|네요|아요|어요|해요|돼|보내|please|thanks|now)[.!?\s]*$|\?\s*$", re.I)
+SPARE_VOICE = "Daniel"
+SHORT_SECONDS, ALIKE_SHORT, ALIKE = 1.0, .38, .50
+NAMES, NAMED = (" 자비스", " 차비스", " 자비스야", " 야 자비스", " Jarvis"), -2.2
+NAME_SAMPLES = 3 * 16000
+START_REST, SURE_REST = 2, .35
+VOICE_SECONDS = 4
+PRE_ROLL, MAX_FRAMES = 16, 1900
+OWNER_CHECKS, OWNER_CHECK_FRAMES = 8, 12
+GIVE_UP_AFTER, DEVICE_WAIT_SECONDS = 5, 10
+SURE_WORDS, UNSURE = -1, -1.6
+INVENTED = {"감사합니다", "시청해주셔서 감사합니다", "시청해 주셔서 감사합니다", "다음 영상에서 만나요", "구독과 좋아요 부탁드립니다", "MBC 뉴스 이덕영입니다", "Thank you", "Thank you for watching"}
+AT_ONCE = tuple(jarvis_talk.KOREAN)
+FILLERS = {"응", "어", "음", "네", "예", "아", "오", "그래", "아하", "mm", "mhm", "uh", "um", "hmm", "yeah", "ok", "okay", "right"}
+
+
+def words(text):
+    return re.findall(r"[a-z0-9']+|[가-힣]+", text.lower())
+
+
+def ignorable(heard, speaking):
+    said = words(heard)
+    if not said:
+        return True
+    if speaking and all(w in FILLERS for w in said):
+        return True
+    own = words(speaking)
+    same = sum(b.size for b in difflib.SequenceMatcher(None, said, own, False).get_matching_blocks())
+    return len(said) >= 2 and same / len(said) >= .7
+
+
+def patience(text):
+    return QUICK_FRAMES if FINISHED.search(text) else LONG_FRAMES if UNFINISHED.search(text) else END_FRAMES
+
+
+def sentences(text):
+    text = re.sub(r"[*_`#]+", "", text)
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+
+
+def loudness(path):
+    with wave.open(path) as f:
+        sound = np.frombuffer(f.readframes(f.getnframes()), np.int16) / 32768
+        step = f.getframerate() * FRAME // 16000
+    return [float(np.sqrt(np.mean(sound[i:i + step] ** 2))) for i in range(0, len(sound), step)]
+
+
+def find_call(score, sound, pieces, no):
+    likeness = None
+    for start in (0, *reversed(pieces)):
+        found = no.get(start)
+        if found is None:
+            found = score(sound[start * FRAME:])
+            if found <= NAMED and len(sound) - start * FRAME >= NAME_SAMPLES:
+                no[start] = found
+        if found > NAMED:
+            return found, start
+        likeness = found if likeness is None else likeness
+    return likeness, 0
+
+
+class Turns:
+
+    def __init__(self):
+        self.before = collections.deque(maxlen=PRE_ROLL)
+        self.kept, self.run, self.silent, self.resumed = None, 0, 0, 0
+        self.limit = END_FRAMES
+        self.pieces = ()
+        self.no = {}
+
+    def so_far(self):
+        return np.concatenate(self.kept)
+
+    def feed(self, frame, sure, speaking, resting=False):
+        if self.kept is None:
+            self.before.append(frame)
+            self.run = self.run + 1 if sure >= (SURE_BARGE if speaking else SURE_REST if resting else SURE) else 0
+            if self.run < (START_BARGE if speaking else START_REST if resting else START):
+                return None
+            self.kept, self.run, self.silent, self.pieces = list(self.before), 0, 0, ()
+            self.no = {}
+            return "start"
+        self.kept.append(frame)
+        if sure >= SURE - .15 and self.silent >= DRAFT_FRAMES:
+            self.pieces = (self.pieces + (len(self.kept) - 7,))[-3:]
+        self.silent = 0 if sure >= SURE - .15 else self.silent + 1
+        self.resumed = self.resumed + 1 if self.silent == 0 else self.resumed
+        if self.silent == DRAFT_FRAMES:
+            self.resumed = 0
+            return "draft"
+        if self.silent < self.limit and len(self.kept) < MAX_FRAMES:
+            return None
+        sound, self.kept = np.concatenate(self.kept), None
+        self.before.clear()
+        return sound
+
+
+class Detector:
+    def __init__(self):
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = options.inter_op_num_threads = 1
+        self.net = onnxruntime.InferenceSession(HOME + "/silero_vad.onnx", options)
+        self.state, self.tail = np.zeros((2, 1, 128), np.float32), np.zeros(64, np.float32)
+
+    def __call__(self, frame):
+        x = np.concatenate([self.tail, frame])
+        self.tail = frame[-64:]
+        out, self.state = self.net.run(None, {"input": x[None], "state": self.state, "sr": np.array(16000)})
+        return float(out[0, 0])
+
+
+class Name:
+
+    def __init__(self):
+        import mlx.core as mx
+        from mlx_whisper import audio, tokenizer
+        from mlx_whisper.transcribe import ModelHolder
+        mx.set_cache_limit(0)
+        self.mx, self.audio, self.net = mx, audio, ModelHolder.get_model(NAME_MODEL, mx.float16)
+        letters = tokenizer.get_tokenizer(True, num_languages=self.net.num_languages, language="ko", task="transcribe")
+        self.start = list(letters.sot_sequence_including_notimestamps)
+        self.names = [letters.encode(n) for n in NAMES]
+        longest = max(map(len, self.names))
+        self.tokens = mx.array([self.start + n + [letters.eot] * (longest - len(n)) for n in self.names])
+
+    def __call__(self, sound):
+        mx = self.mx
+        sound = np.concatenate([np.zeros(3200, np.float32), sound[:NAME_SAMPLES]])
+        mel = self.audio.log_mel_spectrogram(sound, n_mels=self.net.dims.n_mels, padding=self.audio.N_SAMPLES)
+        heard = self.net.embed_audio(self.audio.pad_or_trim(mel, self.audio.N_FRAMES, axis=-2).astype(mx.float16)[None])
+        logits = self.net.logits(self.tokens, mx.broadcast_to(heard, (len(self.names),) + heard.shape[1:])).astype(mx.float32)
+        logits = np.array(logits - mx.logsumexp(logits, -1, keepdims=True))
+        at = len(self.start) - 1
+        return float(max(np.mean([logits[k, at + j, t] for j, t in enumerate(n)]) for k, n in enumerate(self.names)))
+
+
+PHRASES = HOME + "/phrases"
+
+
+def phrase_file(text):
+    sample = HOME + "/voice/ref.wav"
+    return "%s/%s.wav" % (PHRASES, hashlib.sha1(("%s %s" % (text, os.path.getmtime(sample) if os.path.exists(sample) else 0)).encode()).hexdigest()[:16])
+
+
+class Voice:
+
+    def __init__(self, folder):
+        self.folder, self.jobs, self.count, self.worker = folder, {}, 0, None
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        for _ in range(3):
+            try:
+                worker = subprocess.Popen([HOME + "/voice/bin/python", os.path.join(HERE, "voice"), self.folder], stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=sys.stderr, text=True, bufsize=1)
+            except OSError as e:
+                print("voice:", e, file=sys.stderr, flush=True)
+                return
+            for line in worker.stdout:
+                said = json.loads(line)
+                if said.get("ready"):
+                    self.worker = worker
+                elif said["id"] in self.jobs:
+                    self.jobs[said["id"]].put(said.get("path"))
+            self.worker = None
+            self.forget()
+
+    def want(self, text):
+        if not self.worker:
+            return None
+        self.count += 1
+        self.jobs[self.count] = queue.Queue()
+        try:
+            self.worker.stdin.write(json.dumps({"id": self.count, "text": text}) + "\n")
+        except (OSError, ValueError, AttributeError):
+            self.jobs.pop(self.count)
+            return None
+        return self.count
+
+    def parts(self, job):
+        made = self.jobs.get(job)
+        try:
+            while made and (path := made.get(timeout=VOICE_SECONDS)) is not None:
+                yield path
+        except queue.Empty:
+            print("voice: too slow", file=sys.stderr, flush=True)
+        finally:
+            self.jobs.pop(job, None)
+
+    def whole(self, text):
+        job, pieces = self.want(text), []
+        made = self.jobs.get(job)
+        try:
+            while made and (path := made.get(timeout=5 * VOICE_SECONDS)) is not None:
+                with wave.open(path) as f:
+                    pieces.append(f.readframes(10 ** 9))
+        except (queue.Empty, OSError, EOFError, wave.Error):
+            pieces = []
+        return b"".join(pieces) if self.jobs.pop(job, None) and pieces else None
+
+    def forget(self):
+        jobs, self.jobs = self.jobs, {}
+        for made in jobs.values():
+            made.put(None)
+
+    def drop(self):
+        self.forget()
+        try:
+            self.worker.stdin.write(json.dumps({"drop": self.count}) + "\n")
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def plain(self, text, path):
+        subprocess.run(["say", "-v", SPARE_VOICE, "-o", path, "--data-format=LEI16@22050", "--", text], check=True, stdin=subprocess.DEVNULL)
+
+
+class Owner:
+    FILE = HOME + "/owner.npy"
+
+    def __init__(self):
+        self.voice = None
+        if not os.path.exists(HOME + "/speaker.onnx"):
+            return
+        import sherpa_onnx
+        self.net = sherpa_onnx.SpeakerEmbeddingExtractor(sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=HOME + "/speaker.onnx", num_threads=1))
+        self.voice = np.load(self.FILE) if os.path.exists(self.FILE) else None
+
+    def print_of(self, sound):
+        sure = Detector()
+        frames = [sound[i:i + FRAME] for i in range(0, len(sound) - FRAME + 1, FRAME)]
+        spoken = [i for i, f in enumerate(frames) if sure(f) > .5]
+        if not spoken:
+            return None, 0
+        sound = np.concatenate(frames[max(0, spoken[0] - 3):spoken[-1] + 4])
+        stream = self.net.create_stream()
+        stream.accept_waveform(16000, sound)
+        stream.input_finished()
+        found = np.array(self.net.compute(stream))
+        return found / np.linalg.norm(found), len(spoken) * FRAME / 16000
+
+    def is_speaking(self, sound):
+        if self.voice is None:
+            self.seconds = len(sound) / 16000
+            return True
+        found, seconds = self.print_of(sound)
+        self.seconds = seconds
+        if found is None:
+            return False
+        alike = float(found @ self.voice)
+        mine = alike >= (ALIKE_SHORT if seconds < SHORT_SECONDS else ALIKE)
+        print("%s voice %.2f %.1fs %s" % (time.strftime("%H:%M:%S"), alike, seconds, "owner" if mine else "other"), file=sys.stderr, flush=True)
+        return mine
+
+    def enroll(self, paths):
+        prints = []
+        for path in paths:
+            with wave.open(path) as f:
+                assert (f.getframerate(), f.getnchannels(), f.getsampwidth()) == (16000, 1, 2), path + ": 16 kHz mono 16-bit WAV only"
+                prints.append(self.print_of(np.frombuffer(f.readframes(f.getnframes()), np.int16).astype(np.float32) / 32768)[0])
+        whole = np.sum([p for p in prints if p is not None], axis=0)
+        np.save(self.FILE, whole / np.linalg.norm(whole))
+        os.chmod(self.FILE, 0o600)
+
+
+def emit(event, **more):
+    print(json.dumps(dict(event=event, **more), ensure_ascii=False), flush=True)
+
+
+class Conversation:
+    def __init__(self, folder):
+        self.resting, self.seconds = True, 0
+        self.folder, self.words = folder, ""
+        self.todo, self.now = collections.deque(), ""
+        self.changed = threading.Condition()
+        self.hold, self.finished = False, threading.Event()
+        self.turn, self.held_at = 0, 0
+        self.trouble, self.deserted = "", False
+        self.sounds, self.audio = queue.Queue(), None
+        self.shape, self.began = [], 0
+
+    def order(self, line):
+        try:
+            self.audio.stdin.write((line + "\n").encode())
+            self.audio.stdin.flush()
+        except (OSError, ValueError, AttributeError):
+            self.finished.set()
+
+    def speaker(self):
+        voice, ready, jobs, turn = Voice(self.folder), {}, {}, 0
+        for i, text in enumerate(AT_ONCE):
+            ready[text] = phrase_file(text)
+            if not os.path.exists(ready[text]):
+                ready[text] = os.path.join(self.folder, "ready%d.wav" % i)
+                voice.plain(text, ready[text])
+        threading.Thread(target=self.refine, args=(voice, ready), daemon=True).start()
+        while True:
+            with self.changed:
+                if not self.todo and self.now:
+                    self.now = ""
+                    emit("quiet")
+                if not self.todo or turn != self.turn:
+                    voice.drop()
+                    jobs = {}
+                self.changed.wait_for(lambda: self.todo and not self.hold and self.audio)
+                text, coming, turn = self.todo[0], list(self.todo)[:2], self.turn
+            for t in coming:
+                if t not in ready and t not in jobs:
+                    jobs[t] = voice.want(t)
+            job, started, seconds = jobs.pop(text, None), False, 0
+            for path in ([ready[text]] if text in ready else voice.parts(job) if job else ()):
+                with self.changed:
+                    if turn != self.turn:
+                        break
+                    seconds += self.play(text, path, started)
+                    started = True
+            if not started and turn == self.turn:
+                path = os.path.join(self.folder, "say.wav")
+                voice.plain(text, path)
+                with self.changed:
+                    if turn == self.turn:
+                        seconds = self.play(text, path, False)
+            with self.changed:
+                if turn != self.turn:
+                    continue
+                self.order("end")
+            self.wait_until_said(turn, seconds)
+            with self.changed:
+                if turn == self.turn and self.todo and self.audio:
+                    self.todo.popleft()
+
+    def wait_until_said(self, turn, seconds):
+        while not self.finished.wait(.1) and turn == self.turn:
+            if not self.hold and time.time() > self.began + seconds + 3:
+                return
+
+    def play(self, text, path, more):
+        shape = loudness(path)
+        if more:
+            self.shape = self.shape + shape
+        else:
+            if not self.now:
+                emit("speaking")
+            self.now = text
+            emit("saying", text=text)
+            self.shape, self.began = shape, time.time()
+            self.finished.clear()
+        self.order("play " + path)
+        with wave.open(path) as f:
+            return f.getnframes() / f.getframerate()
+
+    def refine(self, voice, ready):
+        os.makedirs(PHRASES, mode=0o700, exist_ok=True)
+        todo = [t for t in ready if ready[t] != phrase_file(t)]
+        for _ in range(3):
+            for text in list(todo):
+                while not voice.worker or self.now:
+                    time.sleep(.5)
+                sound, path = voice.whole(text), phrase_file(text)
+                if sound:
+                    with wave.open(path + ".part", "wb") as f:
+                        f.setparams((1, 2, 24000, 0, "NONE", ""))
+                        f.writeframes(sound)
+                    os.replace(path + ".part", path)
+                    ready[text] = path
+                    todo.remove(text)
+
+    def say(self, text):
+        if self.deserted:
+            return
+        with self.changed:
+            self.todo.extend(sentences(text))
+            self.changed.notify_all()
+
+    def pause(self):
+        with self.changed:
+            if not self.hold:
+                self.hold, self.held_at = True, time.time()
+                self.order("pause")
+
+    def resume(self, drop):
+        with self.changed:
+            cut = " ".join(self.todo) if self.now else ""
+            if drop:
+                self.todo.clear()
+                self.now = ""
+                self.turn += 1
+                self.order("stop")
+                self.finished.set()
+            elif self.hold:
+                self.began += time.time() - self.held_at
+                self.order("resume")
+            self.hold = False
+            self.changed.notify_all()
+            return cut
+
+    def listener(self):
+        import mlx_whisper
+        from huggingface_hub import try_to_load_from_cache as cached
+        model = WHISPER if os.environ.get("JARVIS_WHISPER") == "large" and any(isinstance(cached(WHISPER, f), str) for f in ("weights.npz", "weights.safetensors")) else NAME_MODEL
+        print("whisper", model, file=sys.stderr, flush=True)
+        def transcribe(sound, **more):
+            return mlx_whisper.transcribe(sound, path_or_hf_repo=model, condition_on_previous_text=False, temperature=0, **more)
+        owner, mine, called = Owner(), True, Name()
+        called(np.zeros(16000, np.float32))
+        transcribe(np.zeros(16000, np.float32))
+        emit("ready")
+        draft, named = "", ()
+        while True:
+            sound, speaking, final, pieces, no = self.sounds.get()
+            if sound is None:
+                self.settle(draft, speaking, mine)
+                named = ()
+                continue
+            resting = self.resting
+            likeness, at = find_call(called, sound, named + pieces, no) if resting else (0, 0)
+            named = () if final else (at,) if at else named
+            sound = sound[at * FRAME:]
+            if not final and self.sounds.queue and self.sounds.queue[0][0] is not None:
+                continue
+            mine = (not resting or likeness > NAMED) and owner.is_speaking(sound)
+            if resting:
+                print("%s name %.2f %s" % (time.strftime("%H:%M:%S"), likeness, "yes" if mine else "no"), file=sys.stderr, flush=True)
+            if mine and owner.seconds < SHORT_SECONDS and (resting or called(sound) > NAMED):
+                draft = "자비스"
+                if final:
+                    self.settle(draft, speaking, mine)
+                continue
+            if not mine:
+                draft = ""
+                if final:
+                    self.settle(draft, speaking, mine)
+                continue
+            try:
+                result = transcribe(sound, language="ko")
+                good = [s["text"] for s in result["segments"] if s["avg_logprob"] > (UNSURE if mine else SURE_WORDS) and s["no_speech_prob"] < .6]
+                text = "".join(good).strip()
+            except Exception as e:
+                emit("error", text="음성 인식 실패: %s" % e)
+                text = ""
+            draft = "" if text.strip(" .") in INVENTED else text
+            if resting:
+                draft = "\u0001" + draft if draft else "자비스"
+            if final:
+                self.settle(draft, speaking, mine)
+
+    def settle(self, text, speaking, mine):
+        paused = self.hold
+        if not mine:
+            self.resume(drop=False)
+            if paused:
+                emit("stranger")
+            return
+        ignored = ignorable(text, speaking)
+        cut = self.resume(drop=not ignored and bool(self.now))
+        if ignored:
+            if paused:
+                emit("ignored", text=text)
+        else:
+            emit("heard", text=text, cut=cut)
+
+    def device_events(self, audio):
+        for line in audio.stderr:
+            line = line.decode(errors="replace").strip()
+            if line == "done":
+                self.finished.set()
+            elif line.startswith("error"):
+                if line != self.trouble:
+                    emit("error", text=line[6:])
+                self.trouble = line
+            elif line.startswith("ready"):
+                self.trouble, self.deserted = "", False
+                emit("device", text=line[6:])
+
+    def hear(self):
+        failures, skip, plain = 0, {}, {}
+        while True:
+            began = time.time()
+            audio = subprocess.Popen([HOME + "/duplex", os.environ.get("JARVIS_MIC", "default")],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     env=dict(os.environ, **skip, **plain))
+            threading.Thread(target=self.device_events, args=(audio,), daemon=True).start()
+            with self.changed:
+                self.audio = audio
+                self.changed.notify_all()
+            if self.frames(audio.stdout, bool(skip)):
+                emit("error", text="마이크에서 소리가 전혀 안 들어옵니다. 본체 음소거를 확인해 주세요. 다른 마이크로 바꿉니다")
+                skip = {"JARVIS_SKIP_USB": "1"}
+                audio.kill()
+            else:
+                skip = {}
+            with self.changed:
+                self.audio, cut_short = None, self.hold
+                self.hold = False
+                self.finished.set()
+            if cut_short:
+                emit("ignored", text="")
+            plain = {"JARVIS_AEC": "0", "JARVIS_DEAF": "1"} if audio.wait() == 4 else {} if audio.returncode == 3 else plain
+            failures = 0 if time.time() - began > 10 else failures + 1
+            if failures == GIVE_UP_AFTER:
+                emit("error", text="쓸 수 있는 마이크가 없어 기다립니다. 덮개를 열거나 마이크를 연결하면 다시 듣습니다")
+            self.deserted = failures >= GIVE_UP_AFTER
+            if self.deserted:
+                self.resume(drop=True)
+            time.sleep(DEVICE_WAIT_SECONDS if self.deserted else 1)
+
+    def frames(self, stream, last_resort):
+        turns, sure, speaking, seen, loud, drafted = Turns(), Detector(), "", 0, False, False
+        owner, doubted = Owner(), 0
+        while True:
+            raw = stream.read(FRAME * 2)
+            if len(raw) < FRAME * 2:
+                return
+            frame = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
+            seen, loud = seen + 1, loud or bool(np.abs(frame).max() > 1e-4)
+            if seen == 150 and not loud:
+                if not last_resort:
+                    return True
+                emit("error", text="마이크에서 아무 소리도 들어오지 않습니다")
+            if seen % 2 == 0:
+                at = int((time.time() - self.began) * 16000 / FRAME)
+                own = self.shape[at] if self.now and not self.hold and at < len(self.shape) else 0
+                emit("level", v=round(min(1, max(own * 4, float(np.sqrt(np.mean(frame ** 2))) * 9)), 2))
+            if doubted and turns.kept and len(turns.kept) >= PRE_ROLL + OWNER_CHECK_FRAMES * (OWNER_CHECKS - doubted + 1):
+                doubted -= 1
+                if owner.is_speaking(turns.so_far()):
+                    doubted = 0
+                    self.pause()
+                    emit("speech", over=True)
+            turns.limit = patience(self.words)
+            result = turns.feed(frame, sure(frame), bool(self.now), self.resting)
+            if isinstance(result, str) and result == "draft":
+                drafted = True
+                self.sounds.put((turns.so_far(), speaking, False, turns.pieces, turns.no))
+            elif isinstance(result, str):
+                drafted = False
+                speaking = " ".join([self.now] + list(self.todo)) if self.now else ""
+                self.words = ""
+                doubted = OWNER_CHECKS if speaking else 0
+                if not doubted:
+                    self.pause()
+                    emit("speech", over=False)
+            elif result is not None:
+                same = drafted and turns.resumed == 0
+                self.sounds.put((None if same else result, speaking, True, turns.pieces, turns.no))
+
+    def commands(self):
+        for line in sys.stdin:
+            order = json.loads(line)
+            if "say" in order:
+                self.say(order["say"])
+            if "resting" in order:
+                self.resting = order["resting"]
+            if "words" in order:
+                self.words = order["words"]
+            if order.get("hush"):
+                self.pause()
+                self.resume(drop=True)
+        os._exit(0)
+
+
+def test():
+    f = np.zeros(FRAME, np.float32)
+    t = Turns()
+    assert [t.feed(f, .9, False) for _ in range(4)] == [None, None, None, "start"]
+    ends = [t.feed(f, 0, False) for _ in range(END_FRAMES)]
+    assert [e for e in ends[:-1] if e is not None] == ["draft"] and t.resumed == 0 and len(ends[-1]) == FRAME * (4 + END_FRAMES)
+    t = Turns()
+    assert [t.feed(f, .6, True) for _ in range(20)] == [None] * 20, "faint sound must not interrupt"
+    assert [t.feed(f, .9, True) for _ in range(7)][-1] == "start"
+    t = Turns()
+    for sure, count in ((.9, 8), (0, DRAFT_FRAMES + 2), (.9, 8)):
+        for _ in range(count):
+            t.feed(f, sure, False, True)
+    assert t.pieces == (len(t.kept) - 14,), "speech after a pause starts a new piece"
+    heard = lambda sound: -.1 if len(sound) < 5 * FRAME else -5.7
+    assert find_call(heard, np.zeros(9 * FRAME), (2, 5), {}) == (-.1, 5) and find_call(heard, np.zeros(9 * FRAME), (), {}) == (-5.7, 0)
+    no, runs = {}, []
+    for _ in range(2):
+        find_call(lambda sound: runs.append(1) or -5.7, np.zeros(NAME_SAMPLES), (), no)
+    assert len(runs) == 1, "a full window is not scored twice"
+    for text, frames in (("내일 회의 잡아줘", QUICK_FRAMES), ("오늘 일정 어때?", QUICK_FRAMES), ("내일 회의를", LONG_FRAMES),
+                         ("슬랙에 답장을 쓰는데", LONG_FRAMES), ("음 그리고", LONG_FRAMES), ("", END_FRAMES), ("open the", LONG_FRAMES)):
+        assert patience(text) == frames, text
+    assert ignorable("응", "The build is done.") and not ignorable("응", "")
+    assert ignorable("the build is done", "Boss, the build is done.") and not ignorable("빌드 다시 돌려", "The build is done.")
+    assert ignorable("...", "") and not ignorable("그만", "The build is done.")
+    with tempfile.TemporaryDirectory() as home:
+        assert [fatal for fatal, _ in gaps(home)] == [True, False, False], "an empty home says all that is missing"
+        for name in ("silero_vad.onnx", "speaker.onnx", "owner.npy"):
+            open(os.path.join(home, name), "w").close()
+        assert [text for _, text in gaps(home) if "Daniel" not in text] == []
+    c = Conversation("")
+    c.todo.append("The build is done.")
+    c.settle("내일 회의 잡아줘", "", True)
+    assert list(c.todo) == ["The build is done."], "an answer that has not begun outlives what the owner says meanwhile"
+    c.now = "The build is done."
+    c.settle("내일 회의 잡아줘", c.now, True)
+    assert not c.todo, "an answer that he talks over is dropped"
+    assert sentences("Yes, **boss**. Done!\nNext?") == ["Yes, boss.", "Done!", "Next?"]
+    print("ok")
+
+
+def gaps(home):
+    missing = lambda name: not os.path.exists(os.path.join(home, name))
+    setup = os.path.join(HERE, "setup")
+    if missing("silero_vad.onnx"):
+        yield True, "말소리를 가려내는 모델이 없어 들을 수 없습니다. %s 를 실행해 주세요" % setup
+    if missing("speaker.onnx"):
+        yield False, "목소리를 구별하는 모델이 없어 아무 목소리에나 반응합니다. %s 를 실행해 주세요" % setup
+    elif missing("owner.npy"):
+        yield False, "주인 목소리가 등록되지 않아 아무 목소리에나 반응합니다. %s --enroll 녹음.wav 로 등록해 주세요" % os.path.realpath(__file__)
+    if missing("voice/ref.wav"):
+        yield False, "목소리 견본이 없어 macOS의 %s 목소리로 말합니다" % SPARE_VOICE
+
+
+def give_up(fault):
+    traceback.print_exception(fault.exc_type, fault.exc_value, fault.exc_traceback)
+    sys.stderr.flush()
+    os._exit(1)
+
+
+def main():
+    threading.excepthook = give_up
+    for fatal, text in gaps(HOME):
+        emit("error", text=text)
+        if fatal:
+            sys.exit(1)
+    with tempfile.TemporaryDirectory() as folder:
+        c = Conversation(folder)
+        for work in (c.speaker, c.listener, c.commands):
+            threading.Thread(target=work, daemon=True).start()
+        c.hear()
+
+
+if __name__ == "__main__":
+    if "--enroll" in sys.argv:
+        Owner().enroll(sys.argv[sys.argv.index("--enroll") + 1:])
+    else:
+        test() if "--test" in sys.argv else main()

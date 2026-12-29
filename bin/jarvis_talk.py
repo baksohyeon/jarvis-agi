@@ -1,0 +1,1467 @@
+import ast, json, os, random, re, shlex, subprocess, tempfile, threading, time, uuid, difflib, unicodedata, shutil
+from typing import NamedTuple
+import jarvis_approve, jarvis_gate
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+HOME = os.path.dirname(HERE)
+CONVERSE = os.path.join(HERE, "converse")
+OWN_ACCOUNT = os.path.expanduser("~/.local/share/jarvis-tts/claude")
+
+
+def account(folder=OWN_ACCOUNT, project=HOME):
+    try:
+        with open(os.path.join(folder, ".claude.json"), encoding="utf-8") as f:
+            known = json.load(f)
+        return folder if known.get("oauthAccount") and known["projects"][project]["hasTrustDialogAccepted"] else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def sessions(folder):
+    return os.path.join(folder or os.path.expanduser("~/.claude"), "projects", re.sub(r"[^A-Za-z0-9]", "-", HOME))
+
+
+HOLOGRAM = os.path.expanduser("~/.local/share/jarvis-tts/hologram")
+LOG = os.path.expanduser("~/Library/Logs/jarvis.log")
+MAX_LOG_BYTES = 1000000
+MAX_RESTARTS = 5
+RESTART_SECONDS = 600
+TMUX_SECONDS = 20
+SLOW_SECONDS = 3
+MAX_WATCH_FAULTS = 3
+BEAT_SECONDS, ERRAND_BEAT_SECONDS = 3 * 3600, 1800
+ERRANDS = os.path.expanduser("~/.local/share/jarvis-tts/errands.md")
+AWAY_SECONDS = 600
+LAB = os.path.join(HOME, "bin", "lab")
+SETTINGS = json.dumps({
+    "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": shlex.quote(os.path.join(HERE, "jarvis-now")), "timeout": 3}]}],
+              "PreToolUse": [{"matcher": "Bash|mcp__.*", "hooks": [{"type": "command", "command": "%s || exit 2" % shlex.quote(os.path.join(HERE, "jarvis_gate.py")), "timeout": 60}]}]},
+    "promptSuggestionEnabled": False,
+    "voice": {"enabled": True, "mode": "tap"}, "language": "korean",
+    "permissions": {"allow": ["Bash(bin/look:*)", "Bash(bin/lab:*)", "Bash(%s:*)" % LAB]}})
+SEEN_SECONDS = 1
+KOREAN = {
+    "Do you mean the agent on the card, boss?": "카드에 있는 에이전트 말씀이십니까, 보스?", "Say it once more.": "한 번 더 말씀해 주세요.",
+    "Yes, boss?": "네, 보스?", "At your service.": "대령했습니다.", "I'm here, boss.": "여기 있습니다, 보스.", "Go ahead, boss.": "말씀하세요, 보스.",
+    "Checking your calendar, boss.": "일정을 확인하고 있습니다.", "Looking through Slack, boss.": "슬랙을 살펴보고 있습니다.", "Checking Jira, boss.": "지라를 확인하고 있습니다.",
+    "Looking in Notion, boss.": "노션을 찾아보고 있습니다.", "Searching the web, boss.": "웹에서 찾고 있습니다.", "One moment, boss.": "잠시만요, 보스.",
+    "I need your word on this one, boss.": "이건 보스의 승인이 필요합니다.", "Say approve or deny.": "승인이나 거절이라고 말씀해 주세요.",
+    "One of my own approvals is still open, boss.": "제 승인 요청이 아직 열려 있습니다, 보스.",
+    "Let me see, boss.": "어디 보겠습니다, 보스.", "Bear with me, boss.": "조금만 참아 주십시오, 보스.",
+    "Allow me a moment.": "잠시 시간을 주십시오.", "Let me think, boss.": "생각 좀 해 보겠습니다, 보스.",
+    "Still on it, boss.": "아직 처리 중입니다, 보스.", "Still digging, boss.": "아직 파고드는 중입니다, 보스.",
+    "A little longer, if you please.": "조금만 더 시간을 주십시오.", "The wheels are still turning, boss.": "바퀴는 아직 돌아가고 있습니다, 보스.",
+    "Indeed you are, boss.": "그렇고말고요, 보스.", "The suit is at the cleaners, but everything else is ready.": "수트는 세탁소에 있지만, 나머지는 준비됐습니다.",
+}
+LOST = "I may have missed that, boss."
+KOREAN[LOST] = "방금 말씀을 놓쳤을 수 있습니다, 보스."
+BRIDGES = (("calendar", "Checking your calendar, boss."), ("Slack", "Looking through Slack, boss."), ("Atlassian", "Checking Jira, boss."),
+           ("Notion", "Looking in Notion, boss."), ("Web", "Searching the web, boss."), ("", "One moment, boss."))
+FILLERS = ("Let me see, boss.", "Bear with me, boss.", "Allow me a moment.", "Let me think, boss.")
+FILLER_SECONDS = 2.2
+PROGRESS = ("Still on it, boss.", "Still digging, boss.", "A little longer, if you please.", "The wheels are still turning, boss.")
+PROGRESS_SECONDS = (12, 12, 45, 90)
+FOLLOW_SECONDS = 45
+HEARING_SECONDS = 90
+WAKE = re.compile(r"(헤이|저기|야|hey|okay|ok)?[ ,]*((?<![가-힣])|(?<=야))([자차짜쟈챠재제저져][ ]?[비삐피빗뷔]|잡이|짭이)[ ]?[스쓰수쑤즈슈]+(야|님|아|씨)?(?![가-힣])[ ,.!?~]*"
+                  r"|((hey|okay|ok)[ ,]*)?\b(jarvis|jervis|javis|jarvus)\b[ ,.!?~]*", re.I)
+QUIET_SECONDS = 60
+BEAR = json.dumps({"mcpServers": {"bear": {"command": "/Applications/Bear.app/Contents/MacOS/bearcli", "args": ["mcp-server"]}}} if os.path.exists("/Applications/Bear.app/Contents/MacOS/bearcli") else {"mcpServers": {}})
+STOP = re.compile(r"^(자비스[ ,]*)?(그만\s*(해|해줘|해 줘|하세요|좀)?|멈춰\s*(줘)?|스톱|조용|조용히 해|닥쳐|됐어|stop|stop it|quiet|be quiet|shut up|cancel)[ .!]*$", re.I)
+
+
+def korean_part(text):
+    found = re.search(r"(?ms)^\s*KO:\s*(.+?)(?=^\s*---+\s*$|\Z)", text)
+    return " ".join(found[1].split()) if found else ""
+
+
+def open_question(screen):
+    return bool(QUESTION.search(screen)) and not jarvis_approve.ready_for_words(screen)
+
+
+def beat_seconds(errands):
+    try:
+        with open(errands, encoding="utf-8") as f:
+            return ERRAND_BEAT_SECONDS if any(line.startswith("- ") for line in f) else BEAT_SECONDS
+    except OSError:
+        return BEAT_SECONDS
+
+
+def early_part(screen):
+    rules = [m.start() for m in re.finditer(r"(?m)^─{20,}", screen)]
+    talk = screen[:rules[-2]] if len(rules) > 1 else screen
+    asked = max([m.start() for m in re.finditer(r"(?m)^❯ \S", talk)] or [0])
+    found = re.search(r"(?ms)^⏺ (?!\S+\()(.+?)^\s*KO:", talk[asked:])
+    return " ".join(found[1].split()) if found and "⏺" not in found[1] else ""
+
+
+def recording(screen):
+    prompt = screen[max(screen.rfind("\n❯"), 0):]
+    return bool(re.search(r"\A\n?❯.*[▁▂▃▄▅▆▇█]|● ?REC\b|tap (again )?to (stop|send)", prompt))
+
+
+def queued(screen):
+    return [" ".join(m[1].split()) for m in re.finditer(r"(?m)^❯ (.+(?:\n(?!❯|\s*⎿).+)*)\n\s*⎿\s+Queued", screen)]
+
+
+def spoken_part(text):
+    text = re.split(r"(?m)^\s*(?:---+\s*$|KO:)", text)[0]
+    text = "\n".join(l for l in text.splitlines() if re.search(r"[A-Za-z]", l) or not re.search(r"[가-힣]", l))
+    return re.sub(r"[ \t]+", " ", re.sub(r"[ㄱ-ㆎ가-힣]+", "", text)).strip()
+
+
+IRON_MAN = re.compile(r"i\s*(am|'?m)\s*iron\s*man|아이\s*[엠앰]\s*아이언\s*맨|(나는|난|내가)\s*아이언\s*맨", re.I)
+
+
+BEFORE = r"(?:(?:자비스야?|이거|이걸|그거|그걸|저거|화면|모델|좀|조금|더|다|다시|한번|전부|모두|천천히|빨리|please|now|make|just|can you|the model|it)[\s,]*)*"
+AFTER = r"(?:\s*(?:해|줘|봐|보자|보여|주세요|놔|돌려|it|that|this|the model|bigger|smaller|around|please|now|a bit))*[\s.!~]*"
+
+
+def order_of(words):
+    return re.compile(BEFORE + "(?:" + words + ")" + AFTER, re.I)
+
+
+GESTURES = (
+    (order_of(r"분해|펼쳐|벌려|explode|take it apart|break it down"), {"explode": 1.3}),
+    (order_of(r"합쳐|조립|원래대로|다시 모아|put it (?:back )?together|assemble"), {"explode": 0, "restore": True}),
+    (order_of(r"크게|확대|키워|bigger|enlarge|zoom in"), {"scale": 1.6}),
+    (order_of(r"작게|축소|줄여|smaller|shrink|zoom out"), {"scale": .62}),
+    (order_of(r"돌려|회전|spin|rotate"), {"spin": 1.6}),
+    (order_of(r"손으로 (?:할래?|만질래?|움직일래?|할게|만질게)|손 인식 켜|hand control|use my hands"), {"hands": True}),
+    (order_of(r"손 인식 꺼|카메라 꺼|hands off"), {"hands": False}),
+    (order_of(r"(?:작업실|홀로그램|화면|워크스페이스|이거|다)?\s*(?:닫아|치워|꺼 ?줘)|close (?:it|the lab|the workspace)|clear (?:it|the (?:lab|table))"), {"close": True}),
+)
+WAKE_UP = re.compile(r"(아빠|아버지|주인님?) ?(왔|왓|집)|(일어나|기상)|daddy'?s home|wake up", re.I)
+
+
+def gesture(text):
+    return next((order for words, order in GESTURES if words.fullmatch(text.strip())), None)
+
+
+def lab(order):
+    if subprocess.run(["pgrep", "-f", "Jarvis Lab.app/Contents/MacOS/lab"], capture_output=True).returncode:
+        return False
+    return subprocess.run([LAB, json.dumps(order)], capture_output=True, stdin=subprocess.DEVNULL, timeout=10).returncode == 0
+
+
+def named(text):
+    first, _, rest = text.partition(" ")
+    letters = lambda word: unicodedata.normalize("NFD", word)
+    alike = difflib.SequenceMatcher(None, letters(first.rstrip("야아.,!?")), letters("자비스")).ratio()
+    return "자비스 " + (rest if alike >= .6 else text)
+
+
+def called(text):
+    found = WAKE.search(text)
+    if not found:
+        return None
+    return " ".join((text[:found.start()] + " " + text[found.end():]).split())
+
+
+def replies(entry):
+    if entry.get("type") != "assistant" or entry.get("isSidechain"):
+        return []
+    content = entry.get("message", {}).get("content") or []
+    return [c["text"] for c in content if isinstance(c, dict) and c.get("type") == "text" and c["text"].strip()]
+
+
+def asked(entry):
+    queued = entry.get("attachment") or {}
+    if queued.get("type") == "queued_command":
+        source, said = queued, queued.get("prompt")
+    elif entry.get("type") == "user" and not any(entry.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary")):
+        source, said = entry, entry.get("message", {}).get("content")
+    else:
+        return None
+    human = (source.get("origin") or {}).get("kind", "human") == "human"
+    return said if human and isinstance(said, str) and not said.startswith(("<", "[")) else None
+
+
+def squash(text):
+    return "".join(text.split())
+
+
+def bridge(entry):
+    content = entry.get("message", {}).get("content") if entry.get("type") == "assistant" and not entry.get("isSidechain") else None
+    names = [c["name"] for c in content or [] if isinstance(c, dict) and c.get("type") == "tool_use" and c["name"] != "ToolSearch"]
+    return next(line for key, line in BRIDGES if key in names[0]) if names else None
+
+
+def tmux(*args, check=True):
+    return subprocess.run(("tmux", "-L", "jarvis", "-f", "/dev/null") + args, capture_output=True, text=True, timeout=TMUX_SECONDS,
+                          stdin=subprocess.DEVNULL, check=check).stdout
+
+
+QUESTION = re.compile(r"Do you want to|❯\s*1\.|Enter to (select|confirm)")
+
+
+class Brain:
+    def __init__(self, on_reply, on_error, on_bridge=lambda text: None, on_asked=lambda beat: None):
+        self.on_bridge, self.on_asked, self.beating = on_bridge, on_asked, False
+        self.more = False
+        self.block, self.on_reply, self.on_error = None, on_reply, on_error
+        self.recording, self.typed, self.mark, self.hands = False, [], 0, threading.RLock()
+        self.owed = []
+
+    def alive(self):
+        return bool(self.block) and tmux("list-panes", "-t", self.block, "-F", "#{pane_dead}", check=False).strip() == "0"
+
+    def open(self):
+        with self.hands:
+            if not self.alive():
+                self._open()
+
+    @staticmethod
+    def notes_ready():
+        notes = os.path.join(HOME, "jarvis-notes.md")
+        if not os.path.exists(notes):
+            shutil.copyfile(os.path.join(HOME, "jarvis-notes.template.md"), notes)
+
+    def _open(self):
+        self.notes_ready()
+        session = str(uuid.uuid4())
+        persona = "".join(open(os.path.join(HOME, f), encoding="utf-8").read() + "\n" for f in ("jarvis.md", "jarvis-notes.md"))
+        tmux("kill-server", check=False)
+        env = [x for k in ("REX_BLOCK", "REX_SERVER", "REX_SESSION", "CLAUDECODE") for x in ("-u", k)]
+        own = account()
+        env += ["CLAUDE_CONFIG_DIR=" + own] if own else []
+        tmux("new-session", "-d", "-s", "brain", "-x", "220", "-y", "70", "-c", HOME, "env", *env, "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "claude", "--model", "sonnet", "--effort", "low",
+             "--setting-sources", "", "--disallowedTools", "AskUserQuestion", "--permission-mode", "auto", "--settings", SETTINGS, "--mcp-config", BEAR, "--session-id", session, "--append-system-prompt", persona)
+        self.block, self.recording = "brain", False
+        threading.Thread(target=self.follow, args=(os.path.join(sessions(own), session + ".jsonl"), self.block), daemon=True).start()
+        deadline = time.time() + 30
+        while "❯" not in self.screen():
+            if time.time() > deadline:
+                raise RuntimeError("두뇌가 준비되지 않았습니다. 터미널에서 tmux -L jarvis attach 로 확인해 주세요")
+            time.sleep(.3)
+        time.sleep(.5)
+
+    def waiting(self):
+        return open_question(self.screen())
+
+    def early(self):
+        return early_part(self.screen())
+
+    def question(self):
+        return jarvis_approve.dialog(self.screen())
+
+    def answer(self, asked, yes):
+        with self.hands:
+            if self.question() != asked:
+                return False
+            tmux("send-keys", "-t", self.block, *(("1",) if yes else ("Escape",)))
+            return True
+
+    def ask(self, text, kind="voice"):
+        with self.hands:
+            return self._ask(text, kind)
+
+    def _ask(self, text, kind):
+        self.open()
+        if self.waiting():
+            return False
+        if self.recording:
+            self.drop()
+            time.sleep(.3)
+        if self.prompt():
+            tmux("send-keys", "-t", self.block, "C-u")
+        tmux("send-keys", "-t", self.block, "-l", "(%s) " % kind + " ".join(text.split()))
+        self.until(lambda: self.prompt().startswith("(%s)" % kind), .5)
+        for tries in range(4):
+            if self.waiting():
+                return tries > 0
+            tmux("send-keys", "-t", self.block, "Enter")
+            if self.until(lambda: self.waiting() or not self.prompt(), .4):
+                return True
+        if self.until(lambda: self.waiting() or not self.prompt(), SLOW_SECONDS):
+            return True
+        tmux("send-keys", "-t", self.block, "C-u")
+        return False
+
+    @staticmethod
+    def until(true, seconds):
+        end = time.time() + seconds
+        while not true():
+            if time.time() > end:
+                return False
+            time.sleep(.02)
+        return True
+
+    def prompt(self):
+        lines = [l[1:].strip() for l in self.screen().splitlines() if l.startswith("❯")]
+        return "" if not lines or lines[-1].startswith(("Try ", "Press up to edit queued")) else lines[-1].strip("▁▂▃▄▅▆▇█ ")
+
+    def screen(self):
+        return tmux("capture-pane", "-p", "-t", self.block, check=False)
+
+    def dictating(self):
+        return recording(self.screen())
+
+    def dictate(self):
+        with self.hands:
+            if not self.alive() or self.waiting() or self.dictating():
+                return
+            if self.prompt():
+                tmux("send-keys", "-t", self.block, "C-u")
+            self.mark = len(self.typed)
+            tmux("send-keys", "-t", self.block, "-l", " ")
+            self.recording = True
+
+    def hearing(self):
+        return self.prompt() if self.recording else ""
+
+    def drop(self):
+        with self.hands:
+            self.recording = False
+            if self.alive() and self.dictating():
+                tmux("send-keys", "-t", self.block, "Escape", check=False)
+
+    def take(self):
+        with self.hands:
+            if not self.recording:
+                return None
+            self.recording = False
+            if self.waiting():
+                return None
+            if len(self.typed) > self.mark:
+                return self.typed[-1]
+            if not self.dictating():
+                return None
+            before = queued(self.screen())
+            tmux("send-keys", "-t", self.block, "-l", " ")
+            deadline, seen, idle = time.time() + 12, "", 0
+            while time.time() < deadline:
+                if len(self.typed) > self.mark:
+                    return self.typed[-1]
+                waits = queued(self.screen())
+                if waits and waits != before:
+                    return self.owing(waits[-1])
+                now, busy = self.prompt(), self.dictating() or "esc to interrupt" in self.screen()
+                if now and now == seen and not busy and not self.waiting():
+                    tmux("send-keys", "-t", self.block, "Enter")
+                    return self.owing(now)
+                idle = 0 if now or busy else idle + 1
+                if idle >= 5:
+                    return None
+                seen = now
+                time.sleep(.25)
+            if self.waiting():
+                return None
+            if self.dictating():
+                tmux("send-keys", "-t", self.block, "Escape")
+                return None
+            if now:
+                tmux("send-keys", "-t", self.block, "Enter")
+            return self.owing(now) if now else None
+
+    def owing(self, text):
+        self.owed = (self.owed + [squash(text)])[-4:]
+        return text
+
+    def paid(self, said):
+        late = next((i for i, text in enumerate(self.owed) if text and squash(said).startswith(text)), None)
+        if late is not None:
+            self.owed = self.owed[late + 1:]
+        return late is not None
+
+    def working(self):
+        try:
+            return self.alive() and "esc to interrupt" in self.screen()
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def interrupt(self):
+        if self.alive() and not self.waiting() and "esc to interrupt" in self.screen():
+            tmux("send-keys", "-t", self.block, "Escape")
+
+    def close(self):
+        if self.alive():
+            tmux("kill-server", check=False)
+        self.block = None
+
+    def follow(self, path, block):
+        while not os.path.exists(path):
+            if self.block != block:
+                return
+            time.sleep(.1)
+        with open(path, encoding="utf-8") as f:
+            rest, quiet = "", False
+            while self.block == block:
+                rest += f.readline()
+                if not rest.endswith("\n"):
+                    time.sleep(.05)
+                    continue
+                line, rest = rest, ""
+                try:
+                    quiet = self.read(json.loads(line), quiet)
+                except ValueError as e:
+                    self.on_error("답을 읽지 못했습니다: %s" % e)
+
+    def read(self, entry, quiet):
+        said = asked(entry)
+        if said is not None:
+            self.beating = said.startswith("(heartbeat)")
+            quiet = not self.beating
+            self.on_asked(self.beating)
+            if not self.paid(said) and not said.startswith("("):
+                self.typed.append(said)
+        for text in replies(entry):
+            quiet = False
+            self.more = entry["message"].get("stop_reason") == "tool_use"
+            self.on_reply(text)
+        if quiet and bridge(entry):
+            quiet = False
+            self.on_bridge(bridge(entry))
+        return quiet
+
+
+def open_log():
+    if os.path.exists(LOG) and os.path.getsize(LOG) > MAX_LOG_BYTES:
+        os.replace(LOG, LOG + ".old")
+    log = open(LOG, "a", encoding="utf-8")
+    log.write(time.strftime("%Y-%m-%d %H:%M:%S engine start\n"))
+    log.flush()
+    return log
+
+
+def seconds_away():
+    out = subprocess.run(["ioreg", "-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"], capture_output=True,
+                         text=True, timeout=8, stdin=subprocess.DEVNULL).stdout
+    found = re.search(r'"HIDIdleTime" = (\d+)', out)
+    return int(found[1]) / 1e9 if found else 0
+
+
+class Card(NamedTuple):
+    source: str
+    text: str
+
+
+NO_CARD = Card("", "")
+
+
+class Light:
+    def __init__(self, on_click=lambda what: None):
+        self.process, self.lock, self.on_click = None, threading.Lock(), on_click
+        self.approving, self.shown_at, self.ticket, self.mode = "", 0, 0, "off"
+
+    def clicks(self, process):
+        for line in process.stdout:
+            self.on_click(line.strip())
+
+    def show(self, **what):
+        with self.lock:
+            if "approve" in what:
+                if what["approve"] != self.approving:
+                    self.approving, self.shown_at, self.ticket = what["approve"], time.time(), self.ticket + 1
+                what["ticket"] = self.ticket
+            self.mode = what.get("mode", self.mode)
+            try:
+                if not self.process or self.process.poll() is not None:
+                    if self.mode == "off" and not self.approving:
+                        return
+                    what = dict({"approve": self.approving, "ticket": self.ticket, "mode": self.mode}, **what)
+                    self.process = subprocess.Popen([HOLOGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                    stderr=None, text=True, bufsize=1)
+                    threading.Thread(target=self.clicks, args=(self.process,), daemon=True).start()
+                self.process.stdin.write(json.dumps(what) + "\n")
+            except (OSError, ValueError):
+                self.process = None
+
+    def close(self):
+        if self.process:
+            self.process.terminate()
+
+
+class Talk:
+    def __init__(self, note, aloud=lambda text: None):
+        self.light, self.aloud, self.beat_at = Light(self.click), aloud, 0
+        self.restarts, self.said_early, self.saying, self.asked = [], "", "", None
+        self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes: None
+        self.engine = self.resting = None
+        self.turn, self.pending, self.spoke, self.filler, self.filler_at = threading.RLock(), False, False, "", 0
+        self.stopped, self.quiet_until = False, 0
+        self.power, self.run = threading.RLock(), 0
+        self.said_at, self.reports, self.report = 0, 0, ""
+        self.watches, self.answers, self.recent = 0, 0, []
+        self.note, self.mode, self.heard_at, self.muted = note, "", 0, False
+        self.brain, self.lock = Brain(self.reply, note, self.bridged, self.written), threading.Lock()
+        self.gate = jarvis_gate.Gate(self.draw)
+        self.other, self.drawing = "", threading.Lock()
+        self.card, self.seen, self.answered_at, self.confirming = NO_CARD, 0, 0, 0
+
+    @property
+    def mode(self):
+        return self._mode
+
+    @mode.setter
+    def mode(self, mode):
+        self._mode = mode
+        self.light.show(mode=mode or "off")
+        if (rest := mode in ("", "waking", "standby")) != self.resting and self.order(resting=rest):
+            self.resting = rest
+
+    def draw(self):
+        with self.drawing:
+            waiting = (Card("dialog", self.asked or ""), Card("request", self.gate.text()), Card("agent", self.other))
+            self.card = next((c for c in waiting if c.text), NO_CARD)
+            self.light.show(approve=self.card.text)
+
+    def show_other(self, text):
+        self.other = text
+        self.draw()
+
+    def licence(self, yes, shown, every=False):
+        numbers = self.gate.answer(yes, shown, every)
+        if not numbers:
+            self.note("승인할 내용이 바뀌어 처리하지 않았습니다")
+            return
+        which = ", ".join(map(str, numbers))
+        self.note("자비스: 요청 %s번을 %s했습니다" % (which, "승인" if yes else "거절"))
+        words = "The boss approved request %s. Make exactly the same call again now." if yes else "The boss denied request %s. Leave it."
+        self.pending, self.stopped, self.spoke = True, False, False
+        if not self.brain.alive() or not self.brain.ask(words % which, "app"):
+            self.pending = False
+            self.note("승인 결과를 두뇌에 전하지 못했습니다")
+        self.watch()
+
+    def decided(self, text):
+        choice, card, ticket = jarvis_gate.verdict(text), self.card, self.light.ticket
+        if not choice or not card.text or ticket != self.seen:
+            return False
+        self.note("나: " + text)
+        self.brain.drop()
+        if card.source == "agent" and self.answered_at > self.light.shown_at and self.confirming != ticket and "눌러" not in text:
+            self.confirming = ticket
+            self.note("카드에 있는 에이전트를 승인할지 한 번 더 묻습니다")
+            if not self.muted:
+                self.order(say="Do you mean the agent on the card, boss? Say it once more.")
+        elif card.source == "request" and jarvis_gate.ALL.search(text):
+            self.behind(lambda: self.licence(choice == "approve", card.text, every=True))
+        else:
+            self.click("%s %d" % (choice, ticket))
+        self.mode = "listening"
+        return True
+
+    def click(self, what="click"):
+        what, _, ticket = what.partition(" ")
+        if what in ("approve", "deny") and ticket != str(self.light.ticket):
+            self.note("화면의 내용이 바뀌어 누르지 않았습니다")
+            self.draw()
+            return
+        card = self.card
+        own = card.source == "dialog"
+        if what == "deny" and own:
+            self.pending, self.stopped, self.filler_at = False, True, 0
+        if what in ("approve", "deny"):
+            if card.source == "request":
+                self.behind(lambda: self.licence(what == "approve", card.text))
+            elif not own:
+                self.behind(lambda: self.on_answer(what == "approve"))
+            else:
+                if not self.brain.answer(card.text, what == "approve"):
+                    self.note("승인할 내용이 바뀌어 누르지 않았습니다")
+                self.behind(self.watch)
+            return
+        if what != "click":
+            self.on_menu(what)
+            return
+        self.pending, self.stopped, self.filler_at = False, True, 0
+        if self.mode == "standby":
+            self.mode, self.heard_at, self.quiet_until = "listening", time.time(), 0
+            self.behind(self.brain.dictate)
+        elif self.mode in ("listening", "hearing", "thinking", "speaking"):
+            self.order(hush=True)
+            self.quiet_until = time.time() + QUIET_SECONDS
+            self.mode = "standby"
+            self.behind(self.brain.drop)
+
+    def toggle(self):
+        with self.power:
+            if self.mode:
+                self.stop()
+            else:
+                self.mode = "waking"
+                threading.Thread(target=self.start, args=(self.run,), daemon=True).start()
+
+    def start(self, run):
+        try:
+            if not self.start_engine(run):
+                return
+        except OSError as e:
+            self.note("대화 실패: %s" % e)
+            self.stop()
+            return
+        try:
+            self.gate.open()
+            self.brain.open()
+            self.beat()
+        except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+            self.note("Claude 창이 늦습니다: %s" % (getattr(e, "stderr", None) or e))
+
+    def start_engine(self, run):
+        with open_log() as log, self.power:
+            if run != self.run or self.engine:
+                return False
+            self.heard_at, self.resting = time.time(), None
+            self.engine = subprocess.Popen([CONVERSE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
+            threading.Thread(target=self.events, args=(self.engine,), daemon=True).start()
+            return True
+
+    def engine_died(self):
+        now = time.time()
+        self.restarts = [t for t in self.restarts if now - t < RESTART_SECONDS] + [now]
+        if len(self.restarts) > MAX_RESTARTS:
+            self.note("음성 엔진이 계속 꺼집니다. %s 를 확인해 주세요" % LOG)
+            self.stop()
+            return
+        with self.power:
+            if not self.mode:
+                return
+            run, self.engine, self.mode = self.run, None, "waking"
+        self.note("음성 엔진이 꺼져서 다시 켭니다")
+        self.behind(self.brain.drop)
+        time.sleep(1)
+        self.start_engine(run)
+
+    def stop(self):
+        self.pending, self.filler_at = False, 0
+        with self.power:
+            engine, self.engine, self.mode, self.run = self.engine, None, "", self.run + 1
+        self.behind(self.brain.drop)
+        if engine:
+            engine.terminate()
+
+    def behind(self, work):
+        def run():
+            try:
+                work()
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+                self.note("받아쓰기 실패: %s" % e)
+        threading.Thread(target=run, daemon=True).start()
+
+    def subtitle(self, said, ko):
+        cut = lambda t: [x for x in re.split(r"(?<=[.!?])\s+", t.strip()) if x]
+        english, korean = cut(said), cut(ko)
+        n, m = len(english), len(korean)
+        pairs = {e: " ".join(korean[i * m // n:max(i * m // n + 1, (i + 1) * m // n)]) for i, e in enumerate(english)}
+        self.korean = {**dict(list(self.korean.items())[-40:]), **pairs}
+        if self.saying in self.korean:
+            self.light.show(who="jarvis", text=self.saying, ko=self.korean[self.saying])
+
+    def watch(self):
+        self.watches = mine = self.watches + 1
+        faults = 0
+        while mine == self.watches and self.mode not in ("", "waking") and time.time() - self.heard_at < 180:
+            try:
+                self.speak_early(mine)
+                question, faults = self.brain.question(), 0
+            except (OSError, subprocess.SubprocessError):
+                faults += 1
+                if faults >= MAX_WATCH_FAULTS:
+                    raise
+                time.sleep(.12)
+                continue
+            if mine != self.watches:
+                return
+            if question != self.asked:
+                self.asked = question
+                self.draw()
+                if question and not self.muted:
+                    self.spoke = True
+                    self.say("I need your word on this one, boss. Say approve or deny.")
+            self.fill(time.time())
+            self.carry_on(time.time())
+            if self.mode in ("listening", "standby") and not question and not self.pending:
+                break
+            time.sleep(.12)
+        if mine == self.watches:
+            self.pending = False
+
+    def speak_early(self, mine):
+        if self.mode != "thinking" or self.said_early or self.muted or self.brain.beating:
+            return
+        seen = self.answers
+        early = spoken_part(self.brain.early())
+        with self.turn:
+            if (early and mine == self.watches and seen == self.answers and not self.said_early
+                    and squash(early) not in self.recent and self.say(early)):
+                self.said_early, self.pending, self.spoke = early, False, True
+                self.remember(early)
+
+    def fill(self, now):
+        with self.turn:
+            if not self.filler_at or now < self.filler_at:
+                return
+            self.filler_at = 0
+            if self.pending and not self.spoke and not self.muted and self.mode == "thinking":
+                self.filler = random.choice([f for f in FILLERS if f != self.filler])
+                self.spoke = self.say(self.filler)
+
+    def carry_on(self, now):
+        with self.turn:
+            if (self.pending and not self.muted and not self.asked and self.mode == "thinking"
+                    and now - self.said_at >= PROGRESS_SECONDS[min(self.reports, len(PROGRESS_SECONDS) - 1)]):
+                line = random.choice([p for p in PROGRESS if p != self.report])
+                if self.say(line):
+                    self.report, self.reports = line, self.reports + 1
+
+    def dismissed(self):
+        return self.stopped and not self.brain.beating and time.time() < self.quiet_until
+
+    def bridged(self, line):
+        with self.turn:
+            if not self.muted and not self.dismissed() and not self.spoke:
+                self.spoke = self.say(line)
+
+    def written(self, beat):
+        with self.turn:
+            self.said_early = ""
+            if not beat:
+                if not self.pending:
+                    self.spoke, self.reports = False, 0
+                self.pending, self.stopped = True, False
+
+    def remember(self, said):
+        self.recent = (self.recent + [squash(said)])[-8:]
+
+    def rest(self):
+        if self.mode == "thinking" and not self.pending:
+            self.mode = "listening"
+
+    def order(self, **what):
+        engine = self.engine
+        if not engine:
+            return False
+        try:
+            with self.lock:
+                engine.stdin.write(json.dumps(what) + "\n")
+                engine.stdin.flush()
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def say(self, text):
+        said = self.mode not in ("", "waking") and self.order(say=text)
+        if said:
+            self.said_at = time.time()
+        return said
+
+    def mute(self, muted):
+        self.muted = muted
+        if muted:
+            self.order(hush=True)
+
+    def reply(self, text):
+        with self.turn:
+            said = spoken_part(text)
+            ko, self.said_early, early = korean_part(text), "", self.said_early
+            self.answers += 1
+            if not self.brain.beating:
+                self.pending = self.brain.more and not self.stopped
+            if ko:
+                self.subtitle(said, ko)
+            if not text.strip("- \n"):
+                self.rest()
+                return
+            self.remember(said)
+            self.answered_at = time.time() if said else self.answered_at
+            english = re.sub(r"(?ms)^\s*KO:.*?(?=^\s*---+\s*$|\Z)", "", text).strip()
+            for line in filter(None, (english, ko)):
+                self.note(line if english and line == ko else "JARVIS: " + line)
+            shown = re.split(r"(?m)^\s*---+\s*$", text, maxsplit=1)[1:]
+            if shown and shown[0].strip():
+                self.light.show(card=shown[0].strip())
+            if said and self.mode in ("", "waking") and not self.muted:
+                threading.Thread(target=self.speak_up, args=(said,), daemon=True).start()
+            elif self.muted:
+                self.mode = "listening" if self.mode else ""
+            elif not said or squash(said) == squash(early) or self.dismissed():
+                self.rest()
+            elif self.say(said):
+                self.spoke = True
+            elif self.mode:
+                self.note("음성으로 말하지 못했습니다")
+                self.rest()
+
+    def speak_up(self, text):
+        self.light.show(mode="speaking", level=.5, who="jarvis", text=text)
+        self.aloud(text)
+        self.light.show(mode=self.mode, level=0)
+
+    def beat(self):
+        self.beat_at = time.time()
+        try:
+            if not self.muted and seconds_away() < AWAY_SECONDS and self.brain.alive():
+                self.brain.ask(time.strftime("It is %A %H:%M."), "heartbeat")
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+            self.note("둘러보기 실패: %s" % e)
+
+    def tick(self):
+        if self.brain.block and self.mode in ("", "standby", "listening") and time.time() - self.beat_at > beat_seconds(ERRANDS):
+            self.beat_at = time.time()
+            threading.Thread(target=self.beat, daemon=True).start()
+        quiet = {"listening": FOLLOW_SECONDS, "thinking": FOLLOW_SECONDS, "hearing": HEARING_SECONDS}.get(self.mode)
+        if quiet and time.time() - self.heard_at > quiet and self.mode == "thinking" and self.pending and self.brain.working():
+            self.heard_at = time.time()
+        elif quiet and time.time() - self.heard_at > quiet:
+            self.pending, self.mode = False, "standby"
+            self.behind(self.brain.drop)
+
+    def events(self, engine):
+        for line in engine.stdout:
+            if engine is not self.engine:
+                return
+            try:
+                self.event(json.loads(line))
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
+                self.note("대화 실패: %s" % e)
+                self.pending, self.mode = False, "listening"
+        if engine is self.engine:
+            self.engine_died()
+
+    def event(self, e):
+        kind = e["event"]
+        if kind == "speech":
+            self.seen = self.light.ticket if time.time() - self.light.shown_at >= SEEN_SECONDS else 0
+        if e.get("text", "").startswith("\u0001"):
+            text = e["text"][1:]
+            e = dict(e, text=text if called(text) is not None else named(text))
+        if kind == "level":
+            self.light.show(level=e["v"])
+            return
+        if kind == "saying":
+            self.saying = e["text"]
+            self.light.show(who="jarvis", text=e["text"], ko=self.korean.get(e["text"]) or KOREAN.get(e["text"], ""))
+            return
+        if not self.mode:
+            return
+        if self.mode == "standby" and kind in ("speech", "ignored", "heard", "stranger"):
+            if kind != "heard" or (called(e["text"]) is None and not IRON_MAN.search(e["text"])):
+                return
+        self.heard_at = time.time()
+        if kind == "ready":
+            self.mode = "standby"
+        elif kind in ("speech", "speaking"):
+            self.mode = {"speech": "hearing", "speaking": "speaking"}[kind]
+            if kind == "speech":
+                self.behind(self.captions)
+        elif kind in ("quiet", "ignored", "stranger"):
+            if kind == "quiet":
+                self.said_at = time.time()
+            self.mode = "thinking" if self.pending else "listening"
+            if kind == "stranger":
+                self.behind(lambda: (self.brain.drop(), time.sleep(.3), self.brain.dictate()))
+        elif kind == "error":
+            self.note(e["text"])
+        elif kind == "heard":
+            self.heard(e["text"], e["cut"])
+
+    def captions(self):
+        shown = ""
+        while self.mode == "hearing":
+            text = self.brain.hearing()
+            if text and text != shown and self.mode == "hearing":
+                self.light.show(who="you", text=text)
+                shown = text
+                self.order(words=text)
+            time.sleep(.15)
+
+    def heard(self, text, cut):
+        self.filler_at = 0
+        if IRON_MAN.search(text):
+            self.light.show(flare=True, who="you", text="I AM IRON MAN")
+            self.mode = "listening"
+            self.brain.drop()
+            if not self.muted:
+                self.order(say="Indeed you are, boss. The suit is at the cleaners, but everything else is ready.")
+            self.behind(self.brain.dictate)
+            return
+        asked = called(text)
+        if asked == "":
+            self.mode = "listening"
+            self.light.show(who="you", text=text)
+            answer = random.choice(("Yes, boss?", "At your service.", "I'm here, boss.", "Go ahead, boss."))
+            self.note("JARVIS: " + answer)
+            self.order(**({"say": answer} if not self.muted else {}))
+            self.behind(self.brain.dictate)
+            return
+        self.light.show(who="you", text=text)
+        if self.decided(asked or text):
+            self.behind(self.brain.dictate)
+            return
+        self.mode = "listening"
+        if STOP.match((asked or text).strip()):
+            self.pending, self.stopped, self.quiet_until = False, True, time.time() + QUIET_SECONDS
+            self.order(hush=True)
+            self.note("나: " + text)
+            self.brain.drop()
+            self.brain.interrupt()
+            self.behind(self.brain.dictate)
+            return
+        order = gesture(text)
+        if order and lab(order):
+            self.note("나: " + text)
+            self.brain.drop()
+            self.behind(self.brain.dictate)
+            return
+        sent = self.brain.recording and len(self.brain.typed) > self.brain.mark
+        if not sent:
+            self.pending, self.stopped, self.spoke, self.reports = True, False, False, 0
+        self.mode = "thinking" if self.pending else "listening"
+        if asked and WAKE_UP.search(asked):
+            self.light.show(flare=True)
+        better = self.brain.take()
+        self.behind(self.watch)
+        self.note("나: " + (better or text))
+        if better is not None:
+            self.light.show(who="you", text=better or text)
+        if better or better is None and self.brain.ask((("(cut you off at: %s) " % cut[:200]) if cut else "") + text):
+            self.said_at = time.time()
+            self.filler_at = self.said_at + FILLER_SECONDS
+        else:
+            self.pending = False
+            waiting = better is None and self.brain.waiting()
+            self.note("승인을 기다려 말을 전하지 못했습니다: " + " ".join((self.brain.question() or "두뇌 화면의 질문").split())[:200] if waiting else "말이 전해졌는지 확인하지 못했습니다")
+            if not self.muted:
+                self.order(say="One of my own approvals is still open, boss. Say approve or deny." if waiting else LOST)
+            elif self.mode:
+                self.mode = "listening"
+        self.behind(self.brain.dictate)
+
+
+def quiet_talk():
+    said, notes = [], []
+    t = Talk(notes.append)
+    t.light.show = lambda **what: None
+    t.order = lambda **what: "resting" in what or said.append(what.get("say", what)) or True
+    t.behind = lambda work: None
+    b = t.brain
+    b.ask, b.take, b.drop, b.dictate, b.interrupt = lambda text: True, lambda: None, lambda: None, lambda: None, lambda: None
+    b.early, b.question = lambda: "", lambda: None
+    t.mode = "listening"
+    return t, said, notes
+
+
+def heard(t, text="오늘 일정 뭐야"):
+    t.event({"event": "heard", "text": text, "cut": ""})
+
+
+def user(content, **more):
+    return dict({"type": "user", "message": {"content": content}}, **more)
+
+
+def wrote(*blocks, stop="end_turn"):
+    return {"type": "assistant", "message": {"content": list(blocks), "stop_reason": stop}}
+
+
+TOOL, END = {"type": "tool_use", "name": "Bash"}, {"type": "text", "text": "end"}
+
+
+def follow(t, *entries):
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8") as f:
+        f.write("".join(json.dumps(e) + "\n" for e in entries + (wrote(END),)))
+        f.flush()
+        t.brain.on_reply = lambda text: setattr(t.brain, "block", None) if text == "end" else t.reply(text)
+        t.brain.block = "test"
+        t.brain.follow(f.name, "test")
+
+
+def watch(t, turns=0):
+    real, left = t.brain.question, [turns]
+
+    def question():
+        left[0] -= 1
+        if left[0] < 0:
+            t.mode = ""
+        return real()
+    t.brain.question = question
+    t.watch()
+    t.brain.question = real
+
+
+def test_one_bridge():
+    t, said, _ = quiet_talk()
+    heard(t)
+    follow(t, user("(voice) 오늘 일정 뭐야"), wrote(TOOL), user("<task-notification>done</task-notification>"),
+           user("another session says", isMeta=True, origin={"kind": "peer"}), user("This session is being continued", isCompactSummary=True),
+           wrote(TOOL))
+    assert said.count("One moment, boss.") == 1, said
+    assert not t.brain.typed, "only the owner's own words count as typed"
+    queued = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "하나 더", "origin": {"kind": "human"}}}
+    assert asked(queued) == "하나 더" and asked(user("(voice) x", origin={"kind": "human"})) == "(voice) x"
+
+
+def test_filler():
+    t, said, _ = quiet_talk()
+    heard(t)
+    t.fill(time.time())
+    assert not said, "not before 1.2 seconds"
+    t.fill(time.time() + FILLER_SECONDS + 1)
+    t.fill(time.time() + 3)
+    assert len(said) == 1 and said[0] in FILLERS, said
+    t.bridged("One moment, boss.")
+    assert len(said) == 1, "no bridge line after a filler"
+    follow(t, user("(voice) 오늘 일정 뭐야"), wrote(TOOL))
+    assert len(said) == 1, "not even when the question is written late"
+    used = [said[0]]
+    for _ in range(20):
+        heard(t)
+        t.fill(time.time() + FILLER_SECONDS + 1)
+        used.append(said[-1])
+    assert all(a != b for a, b in zip(used, used[1:]))
+    assert all(f in KOREAN and len(re.split(r"(?<=[.!?])\s+", f)) == 1 for f in FILLERS)
+    for why in ("bridge", "answer", "muted", "heartbeat", "stop"):
+        t, said, _ = quiet_talk()
+        if why == "heartbeat":
+            follow(t, user("(heartbeat) It is Monday."))
+            t.mode = "thinking"
+        else:
+            t.muted = why == "muted"
+            heard(t)
+        if why == "bridge":
+            t.bridged("One moment, boss.")
+        elif why == "answer":
+            t.reply("Nothing today, boss.")
+        elif why == "stop":
+            heard(t, "그만")
+        before = list(said)
+        t.fill(time.time() + FILLER_SECONDS + 1)
+        assert said == before, why
+    t, said, _ = quiet_talk()
+    t.brain.recording, t.brain.typed = True, []
+    t.brain.take = lambda: (t.written(False), t.reply("Done."), "내 말")[2]
+    t.brain.typed, t.brain.mark = ["내 말"], 0
+    heard(t)
+    t.fill(time.time() + FILLER_SECONDS + 1)
+    assert said == ["Done."] and t.mode == "listening", (said, t.mode)
+
+
+def test_still_thinking_after_a_filler():
+    t, said, _ = quiet_talk()
+    heard(t)
+    t.fill(time.time() + FILLER_SECONDS + 1)
+    t.event({"event": "speaking"})
+    t.event({"event": "quiet"})
+    assert t.mode == "thinking", "the answer is still to come"
+    t.brain.early = lambda: "Two meetings, boss."
+    watch(t)
+    assert said[-1] == "Two meetings, boss."
+    t.mode = "speaking"
+    t.event({"event": "quiet"})
+    assert t.mode == "listening"
+    t, said, _ = quiet_talk()
+    heard(t)
+    t.click()
+    t.event({"event": "quiet"})
+    assert t.mode == "listening", "a click ends the waiting"
+
+
+def test_notes_without_ko():
+    t, _, notes = quiet_talk()
+    t.reply("All clear, boss.\nKO: 이상 없습니다.\n---\n표")
+    assert notes == ["JARVIS: All clear, boss.\n---\n표", "이상 없습니다."], notes
+
+
+def test_early_not_twice():
+    t, said, _ = quiet_talk()
+    heard(t)
+    t.brain.early = lambda: (t.reply("All clear.\nKO: 이상 없습니다."), "All clear.")[1]
+    watch(t)
+    assert said == ["All clear."], said
+    t, said, _ = quiet_talk()
+    heard(t)
+    t.reply("All clear.")
+    t.brain.early = lambda: "All clear."
+    watch(t)
+    assert said == ["All clear."] and not t.said_early, said
+
+
+def test_reply_not_lost():
+    t, said, _ = quiet_talk()
+    heard(t)
+    order, t.order = t.order, lambda **what: False
+    t.brain.early = lambda: "All clear."
+    watch(t)
+    t.order, t.mode = order, "thinking"
+    t.reply("All clear.")
+    assert said == ["All clear."], said
+    t, said, _ = quiet_talk()
+    t.said_early = "Done."
+    follow(t, user("(voice) 다시"), wrote({"type": "text", "text": "Done."}))
+    assert said == ["Done."], said
+    t, said, _ = quiet_talk()
+    spoken = threading.Event()
+    t.aloud, t.mode = lambda text: spoken.set(), "waking"
+    t.reply("Morning, boss.")
+    assert spoken.wait(2), "said some other way"
+
+
+def test_late_entry():
+    global tmux
+    real = tmux
+    for path in ("enter", "queued"):
+        screen, spoken = ["❯ ▁▂▃\n  tap to stop\n"], ["첫 번째 말"]
+
+        def tmux(*args, check=True):
+            if args[0] == "list-panes":
+                return "0\n"
+            if args[0] == "capture-pane":
+                return screen[0]
+            if args[-1] == " ":
+                screen[0] = "❯ ▁▂▃\n  tap to stop\n" if "tap to stop" not in screen[0] else "❯ %s\n" % spoken[0] + ("" if path == "enter" else "  ⎿  Queued\n❯ \n")
+            elif args[-1] == "Enter":
+                screen[0] = "❯ \n"
+            return ""
+        try:
+            b = Brain(lambda text: None, lambda text: None)
+            b.block, b.recording = "brain", True
+            assert b.take() == "첫 번째 말", path
+            b.dictate()
+            b.read(user("첫 번째 말") if path == "enter" else {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "첫 번째 말", "origin": {"kind": "human"}}}, False)
+            screen[0], spoken[0] = "❯ ▁▂▃\n  tap to stop\n", "다른 두 번째 말"
+            assert b.take() == "다른 두 번째 말", "%s: a sentence written late never replaces the next one" % path
+        finally:
+            tmux = real
+
+
+def test_watch_survives():
+    for fault in ("died", "noise"):
+        t, said, _ = quiet_talk()
+        started = []
+        t.behind = lambda work: started.append(work) if work == t.watch else None
+        heard(t)
+        if fault == "died":
+            t.brain.question = lambda: (_ for _ in ()).throw(OSError("tmux is slow"))
+            try:
+                started.pop()()
+            except OSError:
+                pass
+            heard(t)
+            assert started, "the next question is watched again"
+        else:
+            t.brain.question = lambda: "rm -r?"
+            t.mode = "hearing"
+            watch(t)
+            assert t.asked == "rm -r?", "the approval still reaches the hologram"
+
+
+def test_not_stuck_thinking():
+    t, _, _ = quiet_talk()
+    heard(t)
+    t.reply("---\n- 목록")
+    assert t.mode == "listening", "a card alone ends the thinking"
+    t, said, _ = quiet_talk()
+    heard(t)
+    t.brain.beating = True
+    t.reply("---")
+    assert t.mode == "thinking", "the owner still waits"
+
+
+def test_long_job():
+    t, said, _ = quiet_talk()
+    heard(t)
+    follow(t, user("(voice) 오늘 일정 뭐야"), wrote({"type": "text", "text": "Let me check."}, stop="tool_use"), wrote(TOOL, stop="tool_use"))
+    t.event({"event": "quiet"})
+    assert t.mode == "thinking", "the work goes on after his first words"
+    del said[:]
+    t.carry_on(t.said_at + 11)
+    assert not said, "not before 12 seconds of silence"
+    for _ in range(4):
+        t.carry_on(t.said_at + 13)
+        t.event({"event": "speaking"})
+        t.event({"event": "quiet"})
+    assert len(said) == 2 and said[0] != said[1] and set(said) <= set(PROGRESS), said
+    assert all(p in KOREAN and len(re.split(r"(?<=[.!?])\s+", p)) == 1 for p in PROGRESS)
+    t.carry_on(t.said_at + 46)
+    assert len(said) == 3, "a long job is never silent for good"
+    t.brain.working, t.heard_at = lambda: True, time.time() - FOLLOW_SECONDS - 1
+    t.mode = "thinking"
+    t.tick()
+    assert t.mode == "thinking" and t.pending, "he does not go to rest in the middle of the work"
+    last = said[-1]
+    heard(t)
+    t.carry_on(t.said_at + 13)
+    assert said[-1] in PROGRESS and said[-1] != last, "a new question, and not the same line again"
+    for why in ("answer", "muted", "heartbeat", "stop", "approval"):
+        t, said, _ = quiet_talk()
+        if why == "heartbeat":
+            follow(t, user("(heartbeat) It is Monday."), wrote(TOOL, stop="tool_use"))
+            t.mode = "thinking"
+        else:
+            t.muted = why == "muted"
+            heard(t)
+        if why == "answer":
+            follow(t, wrote({"type": "text", "text": "Nothing today."}))
+            t.mode = "thinking"
+        elif why == "stop":
+            heard(t, "그만")
+        elif why == "approval":
+            t.asked = "rm -r?"
+            t.draw()
+        before = list(said)
+        t.carry_on(time.time() + 60)
+        assert said == before, why
+
+
+def test_waiting_ends():
+    t, said, _ = quiet_talk()
+    heard(t)
+    t.fill(time.time() + FILLER_SECONDS + 1)
+    for _ in range(2):
+        t.carry_on(t.said_at + 13)
+    for kind in ("speech", "ignored"):
+        t.event({"event": kind})
+    del said[:]
+    t.bridged("One moment, boss.")
+    t.carry_on(t.said_at + 13)
+    assert not said, said
+    for why in ("deny", "tick", "stop"):
+        t, said, _ = quiet_talk()
+        heard(t)
+        if why == "deny":
+            t.asked, t.brain.answer = "rm -r?", lambda asked, yes: True
+            t.draw()
+            t.click("deny %d" % t.light.ticket)
+        elif why == "tick":
+            t.heard_at = time.time() - FOLLOW_SECONDS - 1
+            t.tick()
+        else:
+            heard(t, "그만")
+            follow(t, wrote({"type": "text", "text": "Checking."}, stop="tool_use"))
+        t.mode = "speaking"
+        t.event({"event": "quiet"})
+        assert t.mode == "listening", (why, t.mode)
+        del said[:]
+        t.carry_on(time.time() + 60)
+        assert not said, why
+
+
+TURNS = (test_waiting_ends, test_long_job, test_one_bridge, test_filler, test_still_thinking_after_a_filler, test_notes_without_ko, test_early_not_twice,
+         test_reply_not_lost, test_late_entry, test_watch_survives, test_not_stuck_thinking)
+
+
+def test_gate():
+    t, said, notes = quiet_talk()
+    sent = []
+    t.light.process = type("Screen", (), {"poll": lambda s: None, "stdin": type("Pipe", (), {"write": lambda s, line: sent.append(json.loads(line))})()})()
+    t.light.show = lambda **what: Light.show(t.light, **what)
+    asked, desk, watched = [], [], []
+    t.brain.ask, t.brain.alive = lambda text, kind="voice": asked.append((kind, text)) or True, lambda: True
+    t.behind, t.watch, t.on_answer = lambda work: work(), lambda: watched.append(1), desk.append
+    t.captions = lambda: None
+
+    def speak(text, waited=5):
+        t.light.shown_at -= waited
+        t.event({"event": "speech"})
+        heard(t, text)
+
+    remove, other = {"command": "rm -r x"}, {"command": "rm -r y"}
+    assert not t.gate.request("Bash", remove)["allow"] and "rm -r x" in t.light.approving
+    speak("승인", waited=0)
+    assert t.gate.text(), "words spoken before the card could be read approve nothing"
+    speak("무슨 승인인데?")
+    assert asked[-1] == ("voice", "무슨 승인인데?") and t.gate.text(), "talk goes on while a request waits"
+    speak("승인.")
+    assert asked[-1][0] == "app" and "approved request 1" in asked[-1][1] and not t.light.approving
+    assert t.gate.request("Bash", remove)["allow"] and not t.gate.request("Bash", remove)["allow"]
+    speak("거절해")
+    assert "denied" in asked[-1][1] and not t.gate.request("Bash", remove)["allow"]
+    t.gate.request("Bash", other)
+    speak("모두 승인")
+    assert not t.gate.text() and len([a for a in asked if a[0] == "app"]) == 3
+    t.gate.request("Bash", {"command": "rm -r late"})
+    assert t.gate.text(), "approve all does not reach a later request"
+    speak("거절")
+
+    t.show_other("atlas\n\nBash command")
+    t.light.shown_at, t.answered_at = time.time() - 9, time.time()
+    before = len(asked)
+    t.event({"event": "speech"})
+    heard(t, "승인")
+    assert not desk and len(asked) == before and "agent on the card" in said[-1], "after Jarvis spoke, a yes may be for him, so he asks once"
+    heard(t, "승인")
+    assert desk == [True], "the second yes is for the agent"
+    desk.clear()
+    t.light.shown_at -= 5
+    t.event({"event": "speech"})
+    old = t.light.ticket
+    t.gate.request("Bash", {"command": "rm -r z"})
+    heard(t, "승인")
+    t.click("approve %d" % old)
+    assert t.gate.text() and not desk, "a card that changed under the voice or the finger approves nothing"
+    t.show_other("atlas\n\nAnother command")
+    assert "rm -r z" in t.light.approving, "another agent never covers a request of Jarvis"
+    t.click("deny %d" % t.light.ticket)
+    assert "Another command" in t.light.approving, "the other card comes back"
+    speak("니가 눌러")
+    assert desk == [True], "press it means the card"
+    t.asked = "old dialog"
+    t.draw()
+    t.brain.answer, before = lambda asked, yes: False, len(watched)
+    t.click("approve %d" % t.light.ticket)
+    assert len(watched) == before + 1, "after an own dialog the watcher looks again"
+    t.asked, t.mode = None, ""
+    t.gate.request("Bash", {"command": "rm -r off"})
+    count = len(asked)
+    t.click("approve %d" % t.light.ticket)
+    assert len(asked) == count + 1, "an approval with the microphone off still reaches the brain"
+    assert all("ticket" in s for s in sent if "approve" in s)
+
+
+def test_light_comes_back():
+    global subprocess
+    real, sent = subprocess, []
+    pipe = type("Pipe", (), {"write": lambda s, line: sent.append(json.loads(line))})
+    screen = type("Screen", (), {"stdin": pipe(), "stdout": (), "poll": lambda s: None})
+    subprocess = type("Fake", (), {"Popen": staticmethod(lambda *a, **k: screen()), "PIPE": None, "DEVNULL": None})
+    try:
+        light = Light()
+        light.show(text="nobody is here")
+        assert not sent, "nothing opens while he is off"
+        light.show(mode="listening")
+        light.process = None
+        light.show(level=.3)
+        assert sent[-1]["mode"] == "listening", "a new hologram learns the mode, or it stays invisible"
+    finally:
+        subprocess = real
+
+
+def test_own_account():
+    with tempfile.TemporaryDirectory() as folder:
+        assert account(folder, "/x") is None, "no folder of his own, so he shares the owner's account"
+        for known, ready in (({"oauthAccount": {"a": 1}}, False), ({"projects": {"/x": {"hasTrustDialogAccepted": True}}}, False),
+                             ({"oauthAccount": {"a": 1}, "projects": {"/x": {"hasTrustDialogAccepted": True}}}, True)):
+            with open(os.path.join(folder, ".claude.json"), "w", encoding="utf-8") as f:
+                json.dump(known, f)
+            assert bool(account(folder, "/x")) == ready, "half a login never stops the brain"
+    assert sessions(None).startswith(os.path.expanduser("~/.claude/projects/-")) and sessions("/own").startswith("/own/projects/-")
+
+
+def test_first_start():
+    global HOME
+    real = HOME
+    with tempfile.TemporaryDirectory() as home:
+        shutil.copy(os.path.join(real, "jarvis-notes.template.md"), home)
+        HOME = home
+        try:
+            Brain.notes_ready()
+            notes = os.path.join(home, "jarvis-notes.md")
+            assert "not known yet" in open(notes, encoding="utf-8").read(), "a new owner starts with an empty form"
+            with open(notes, "w", encoding="utf-8") as f:
+                f.write("mine")
+            Brain.notes_ready()
+            assert open(notes, encoding="utf-8").read() == "mine", "the owner's notes are never written over"
+        finally:
+            HOME = real
+
+
+def test_errands():
+    with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as f:
+        assert beat_seconds(f.name) == BEAT_SECONDS == beat_seconds(f.name + ".missing")
+        f.write('- 2026-12-29 | "전화" \\ 확인 | next: now | done when: answered\n')
+        f.flush()
+        assert beat_seconds(f.name) == ERRAND_BEAT_SECONDS
+        out = subprocess.run([os.path.join(HERE, "jarvis-now")], input="{}", capture_output=True, text=True, env=dict(os.environ, JARVIS_ERRANDS=f.name)).stdout
+        assert "Open errands: - 2026-12-29 | 전화" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test():
+    test_errands()
+    test_first_start()
+    test_own_account()
+    test_light_comes_back()
+    test_gate()
+    for turn in TURNS:
+        turn()
+    assert spoken_part("Done, boss.\n---\n- 목록") == "Done, boss."
+    assert spoken_part("The 빌드 is done.") == "The is done."
+    assert spoken_part("10시 35분입니다, 보스.\nIt is 10:35, boss.") == "It is 10:35, boss.", "a Korean line is never read by the English voice"
+    for words in ("자비스야 그만", "Jarvis, stop", "차비스 멈춰", "그만 해", "그만해줘"):
+        t, said, notes = quiet_talk()
+        heard(t, words)
+        assert t.stopped and {"hush": True} in said, words
+    assert named("지우지 마") == "자비스 지우지 마" and named("다비스 몇 시야") == "자비스 몇 시야", "only a word like the name is taken for the name"
+    for words in ("빌드 다시 돌려", "그 PR 닫아", "회의 시간 줄여줘", "코드 분해해서 설명해줘"):
+        assert gesture(words) is None, words
+    for words in ("돌려봐", "더 크게 해줘", "확대해줘", "원래대로 돌려줘", "make it bigger", "이거 치워줘", "spin it"):
+        assert gesture(words), words
+    t, said, _ = quiet_talk()
+    heard(t)
+    t.click()
+    del said[:]
+    t.bridged("One moment, boss.")
+    t.reply("Two meetings, boss.")
+    assert not said, "after he is sent away he does not speak the old answer"
+    t.quiet_until = 0
+    t.reply("The long job is done, boss.")
+    assert said == ["The long job is done, boss."], "a later report is spoken"
+    t.subtitle("One. Two.", "하나. 둘. 셋. 넷.")
+    t.subtitle("Three.", "다섯.")
+    assert t.korean["One."] == "하나. 둘." and t.korean["Two."] == "셋. 넷." and t.korean["Three."] == "다섯.", t.korean
+    assert STOP.match("자비스, 그만!") and STOP.match("Stop.") and not STOP.match("그만두지 말고 계속해")
+    assert replies({"type": "assistant", "message": {"content": [{"type": "text", "text": "Hi"}, {"type": "tool_use"}]}}) == ["Hi"]
+    assert replies({"type": "user", "message": {"content": "x"}}) == []
+    assert replies({"type": "assistant", "isSidechain": True, "message": {"content": [{"type": "text", "text": "x"}]}}) == []
+    assert called("자비스") == "" and called("헤이 자비스 오늘 일정 알려줘") == "오늘 일정 알려줘" and called("Hey Jarvis, what's next?") == "what's next?"
+    assert called("서비스 신청은 내일까지") is None and called("자, 비스듬히 놓아 주세요") is None and called("자비스야 지금 몇 시야") == "지금 몇 시야"
+    for name in ("자비스", "자비수", "차비스", "야차비스", "야 자비스!", "자비스야", "자 비스", "저비스.", "Jarvis?", "hey Jarvis"):
+        assert called(name) == "", name
+    assert called("자비스 오늘 일정 알려줘") == "오늘 일정 알려줘"
+    assert not open_question("⏺ Bash(grep -q '❯ 1. 병합 승인')\n" + "─" * 60 + "\n❯ \n" + "─" * 60 + "\n  ⏵⏵ auto mode on\n")
+    assert open_question("─" * 60 + "\n Bash command\n   rm -r x\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n")
+    box = "\n" + "─" * 40 + "\n❯ 다음 말\n" + "─" * 40 + "\n"
+    assert early_part("❯ 옛 질문\n⏺ Old.\n  KO: 옛\n❯ 지금 몇 시야?\n⏺ Six, boss.\n  KO: 여섯" + box) == "Six, boss.", "dictated words have no (voice) in front"
+    assert early_part("❯ (voice) 옛 질문\n⏺ Old.\n  KO: 옛\n❯ (voice) 새 질문\n⏺ Six, bo" + box) == "", "never the answer to an older question"
+    for name in ("jarvis", "jarvis_talk.py", "jarvis_world.py", "jarvis_approve.py", "jarvis_gate.py", "converse", "voice"):
+        for body in ast.walk(ast.parse(open(os.path.join(HERE, name), encoding="utf-8").read())):
+            if isinstance(body, (ast.ClassDef, ast.Module)):
+                names = [d.name for d in body.body if isinstance(d, ast.FunctionDef) and not d.decorator_list]
+                assert len(names) == len(set(names)), "%s defines one name twice: %s" % (name, sorted(n for n in set(names) if names.count(n) > 1))
+    answer = "All clear, boss. Nothing stuck.\nKO: 이상 없습니다, 보스. 막힌 것도 없습니다.\n---\n표"
+    assert spoken_part(answer) == "All clear, boss. Nothing stuck." and korean_part(answer) == "이상 없습니다, 보스. 막힌 것도 없습니다."
+    t0 = Talk(lambda text: None)
+    t0.light = Light()
+    t0.subtitle(spoken_part(answer), korean_part(answer))
+    assert t0.korean["Nothing stuck."] == "막힌 것도 없습니다."
+    assert gesture("분해해 봐") == {"explode": 1.3} and gesture("이거 닫아") == {"close": True} and gesture("오늘 일정 알려줘") is None
+    assert gesture("고객사에 보낼 메일을 조금 더 크게 다듬어서 다시 정리해 줘") is None
+    for other in ("서비스 점검", "자비로 냈어", "디자인 비슷해", "이 서비스는 별로야"):
+        assert called(other) is None, other
+    assert IRON_MAN.search("I am Iron Man.") and IRON_MAN.search("아이 엠 아이언맨") and not IRON_MAN.search("아이언맨 봤어?")
+    use = lambda name: {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name}]}}
+    assert bridge(use("mcp__claude_ai_Notion__notion-calendar-list-events")) == "Checking your calendar, boss."
+    assert bridge(use("Bash")) == "One moment, boss." and bridge(use("ToolSearch")) is None and bridge({"type": "user"}) is None
+    notes = []
+    t = Talk(notes.append)
+    t.light.show = lambda **what: None
+    t.brain.ask = lambda text: notes.append(text) or True
+    t.brain.interrupt = lambda: notes.append("interrupt")
+    t.behind = lambda work: None
+    t.brain.drop, t.brain.take = lambda: None, lambda: None
+    t.mode = "standby"
+    t.event({"event": "heard", "text": "우리끼리 하는 얘기", "cut": ""})
+    assert t.mode == "standby" and not notes, "talk not meant for Jarvis must go nowhere"
+    t.event({"event": "heard", "text": "자비스", "cut": ""})
+    assert t.mode == "listening" and len(notes) == 1 and notes.pop().startswith("JARVIS: ")
+    t.event({"event": "heard", "text": "오늘 일정 뭐야", "cut": "The build"})
+    assert notes[-1] == "(cut you off at: The build) 오늘 일정 뭐야" and t.mode == "thinking"
+    t.event({"event": "heard", "text": "그만", "cut": ""})
+    assert notes[-1] == "interrupt" and t.mode == "listening"
+    t.brain.take = lambda: "디지 마스터"
+    t.event({"event": "heard", "text": "지지이 마스터", "cut": ""})
+    assert notes[-1] == "나: 디지 마스터", "dictation wins and nothing is sent twice"
+    t.mode = "standby"
+    t.click()
+    assert t.mode == "listening"
+    t.click()
+    assert t.mode == "standby", "a second click sends him back to rest"
+    said = []
+    t.order = lambda **what: "resting" in what or said.append(what) or True
+    t.quiet_until = 0
+    t.reply("Hi")
+    t.mute(True)
+    t.reply("Hi")
+    assert said == [{"say": "Hi"}, {"hush": True}]
+    t.muted, before = False, len(notes)
+    t.reply("---")
+    assert len(said) == 2 and len(notes) == before

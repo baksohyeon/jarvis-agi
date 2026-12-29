@@ -1,0 +1,12 @@
+#!/bin/sh
+case "${1:-1}" in
+  [1-9]) ;;
+  *) echo "usage: look [DISPLAY]   prints the front app and a picture of that display, which is deleted after two minutes" >&2; exit 2 ;;
+esac
+umask 077
+folder=$(mktemp -d "${TMPDIR:-/tmp}/jarvis-look.XXXXXX") || exit 1
+screencapture -x -D "${1:-1}" "$folder/screen.png"
+nohup sh -c 'sleep "$1"; rm -f "$2/screen.png"; rmdir "$2"' - "${LOOK_SECONDS:-120}" "$folder" >/dev/null 2>&1 &
+[ -s "$folder/screen.png" ] || { echo "no picture: is there a display ${1:-1}, and may this program record the screen?" >&2; exit 1; }
+osascript -e 'tell application "System Events" to name of first process whose frontmost is true'
+echo "$folder/screen.png"

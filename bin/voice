@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+import collections, json, os, sys, threading, wave
+
+os.environ["HF_HUB_OFFLINE"] = "1"
+HOME = os.path.expanduser("~/.local/share/jarvis-tts/voice")
+MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit"
+RATE, PIECE_SECONDS = 24000, .4
+out, sys.stdout = sys.stdout, sys.stderr
+
+
+def tell(**what):
+    out.write(json.dumps(what) + "\n")
+    out.flush()
+
+
+def main(folder):
+    import numpy as np
+    from mlx_audio.tts.utils import load_model
+    model = load_model(MODEL)
+    with open(HOME + "/ref.txt", encoding="utf-8") as f:
+        how = dict(ref_audio=HOME + "/ref.wav", ref_text=f.read().strip(), lang_code="english", stream=True, streaming_interval=PIECE_SECONDS, verbose=False)
+    for _ in model.generate(text="All systems are ready, boss.", **how):
+        pass
+    todo, more, dropped = collections.deque(), threading.Condition(), [0]
+
+    def read():
+        for line in sys.stdin:
+            order = json.loads(line)
+            with more:
+                if "drop" in order:
+                    dropped[0] = order["drop"]
+                else:
+                    todo.append(order)
+                more.notify()
+        os._exit(0)
+    threading.Thread(target=read, daemon=True).start()
+    tell(ready=True)
+    while True:
+        with more:
+            more.wait_for(lambda: todo)
+            order = todo.popleft()
+        n = order["id"]
+        try:
+            for i, piece in enumerate(model.generate(text=order["text"], **how) if n > dropped[0] else ()):
+                if n <= dropped[0]:
+                    break
+                sound = np.array(piece.audio).reshape(-1)
+                if not len(sound):
+                    continue
+                path = os.path.join(folder, "voice%d-%d.wav" % (n % 8, i))
+                with wave.open(path, "wb") as f:
+                    f.setparams((1, 2, RATE, 0, "NONE", ""))
+                    f.writeframes((np.clip(sound, -1, 1) * 32767).astype(np.int16).tobytes())
+                tell(id=n, path=path)
+        except Exception as e:
+            print("voice:", repr(e), file=sys.stderr, flush=True)
+        tell(id=n, path=None)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../bin"
+exec uvx --python 3.12 mypy==1.19.1 --python-version 3.9 --ignore-missing-imports --warn-unreachable "${@:-jarvis_approve.py}"

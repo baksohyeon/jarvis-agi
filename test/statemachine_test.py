@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Regression tests for reports/statemachine.md. No tmux, Rex, sound, model or log is touched.
+
+  test/statemachine_test.py [-v] [TEST...]      JARVIS_BIN=DIR tests another copy of bin/
+"""
+import contextlib, hashlib, importlib.machinery, importlib.util, io, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
+sys.dont_write_bytecode = True
+BIN = os.environ.get("JARVIS_BIN") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin")
+sys.path.insert(0, BIN)
+import jarvis_approve as approve
+import jarvis_talk as talk
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name + "_script", os.path.join(BIN, name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+ASK = "────────────────\n Bash command\n\n   rm -r build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+
+
+def untouchable(*a, **k):
+    raise AssertionError("a test reached a live resource: %r" % (a,))
+
+
+class Engine:
+    def __init__(self):
+        self.stdin, self.stdout, self.ended = types.SimpleNamespace(write=lambda s: None, flush=lambda: None), (), False
+
+    def terminate(self):
+        self.ended = True
+
+
+class Terminal:
+    """A stand-in for tmux: one server, panes by session name, every key recorded with its pane."""
+
+    def __init__(self, screen="❯ "):
+        self.pane, self.screen, self.keys, self.calls, self.on_key = 0, screen, [], [], lambda key: None
+
+    def __call__(self, *args, check=True):
+        self.calls.append(args[0])
+        if args[0] == "kill-server":
+            self.pane = 0
+        elif args[0] == "new-session":
+            self.pane = self.calls.count("new-session")
+        elif args[0] == "list-panes":
+            return "0\n" if self.pane else ""
+        elif args[0] == "capture-pane":
+            return self.screen
+        elif args[0] == "send-keys":
+            self.keys.append((self.pane, args[-1]))
+            self.on_key(args[-1])
+        return ""
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.saved = [(m, k, getattr(m, k)) for m, k in ((talk, "tmux"), (talk, "subprocess"), (talk, "time"), (talk, "open_log"), (talk.Light, "show"))]
+        self.terminal, self.shown, self.notes, self.engines = Terminal(), [], [], []
+        talk.tmux = self.terminal
+        talk.subprocess = types.SimpleNamespace(run=untouchable, PIPE=-1, SubprocessError=subprocess.SubprocessError, TimeoutExpired=subprocess.TimeoutExpired,
+                                                Popen=lambda *a, **k: self.engines.append(Engine()) or self.engines[-1])
+        talk.open_log = lambda: open(os.devnull, "a")
+        shown = self.shown
+        talk.Light.show = lambda self, **what: shown.append(what)
+
+    def tearDown(self):
+        for module, name, value in self.saved:
+            setattr(module, name, value)
+
+    def talk(self):
+        t = talk.Talk(self.notes.append)
+        t.brain.drop = t.brain.dictate = t.brain.interrupt = lambda: None
+        t.brain.early, t.brain.alive, t.brain.question, t.brain.open = lambda: "", lambda: True, lambda: None, lambda: None
+        t.events, t.beat = lambda engine: None, lambda: None
+        return t
+
+    def brain(self):
+        b = talk.Brain(lambda text: None, self.notes.append)
+        b.follow = lambda *a: None
+        return b
+
+    def clock(self):
+        now = [0.0]
+        talk.time = types.SimpleNamespace(time=lambda: now[0], strftime=time.strftime, sleep=lambda s: now.__setitem__(0, now[0] + s))
+
+
+class Approvals(Case):
+    def test_click_answers_only_the_question_on_the_hologram(self):
+        t, pressed = self.talk(), []
+        desk = approve.Desk(t.show_other, lambda agent: approve.Dialog("rm -r x"), lambda agent, yes, yes_key: pressed.append(agent) or approve.Pressed(yes))
+        t.behind, t.on_answer = lambda work: work(), desk.answer
+        t.brain.answer = lambda asked, yes: pressed.append("brain") or True
+        desk.look({"a": "Alpha"})
+        t.asked = "send a Slack message"
+        t.click("approve %d" % t.light.ticket)
+        self.assertEqual(pressed, ["a"])
+
+    def test_question_of_the_brain_ends_with_its_watcher(self):
+        t = self.talk()
+        t.brain.question, t._mode, t.heard_at = lambda: "rm -r x", "thinking", time.time()
+        watcher = threading.Thread(target=t.watch)
+        watcher.start()
+        while not t.asked:
+            time.sleep(.01)
+        t.brain.question, t._mode = lambda: None, "standby"
+        watcher.join(5)
+        self.assertFalse(t.asked, "approvals of other agents stay hidden for good")
+
+    def test_one_slow_answer_does_not_end_the_watch(self):
+        t, calls = self.talk(), []
+        def question():
+            calls.append(1)
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired("tmux", 20)
+            if len(calls) > 2:
+                t._mode = ""
+            return "rm -r x"
+        t.brain.question, t._mode, t.heard_at = question, "thinking", time.time()
+        t.watch()
+        self.assertIn({"approve": "rm -r x"}, self.shown)
+
+    def test_a_dead_terminal_ends_the_watch(self):
+        t, calls = self.talk(), []
+        def question():
+            calls.append(1)
+            raise subprocess.TimeoutExpired("tmux", 20)
+        t.brain.question, t._mode, t.heard_at = question, "thinking", time.time()
+        self.assertRaises(subprocess.TimeoutExpired, t.watch)
+        self.assertLess(len(calls), 10)
+
+    def test_no_enter_into_an_open_approval(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane = "brain", 1
+        def on_key(key):
+            if key == "Enter":
+                term.screen = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
+        term.on_key = on_key
+        self.clock()
+        b.ask("hello")
+        self.assertEqual([k for _, k in term.keys].count("Enter"), 1)
+
+    def test_words_in_an_answer_are_not_dictation(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane = "brain", 1
+        term.screen = "⏺ Bash(npm start)\n  Listening on port 3000\n✻ Working (esc to interrupt)\n❯ \n"
+        b.drop()
+        self.assertEqual(term.keys, [], "Escape would stop the work")
+        term.screen = "⏺ Hello, boss. I'm listening, in Korean or English.\n❯ \n"
+        self.assertFalse(b.dictating(), "his own greeting of 2026-12-28")
+        for screen in ("⏺ Hi\n❯ ▂\n", "⏺ Hi\n❯ 오늘 일정\n────\n  ● REC · tap to send\n", "❯ ▂"):
+            term.screen = screen
+            self.assertTrue(b.dictating(), screen)
+
+
+class Lifecycle(Case):
+    def test_off_while_starting_stays_off(self):
+        t, inside, go = self.talk(), threading.Event(), threading.Event()
+        def slow_log():
+            inside.set()
+            go.wait(5)
+            return open(os.devnull, "a")
+        talk.open_log = slow_log
+        t.toggle()
+        inside.wait(5)
+        t.toggle()
+        go.set()
+        time.sleep(.2)
+        t.event({"event": "ready"})
+        self.assertEqual((t.mode, [e for e in self.engines if not e.ended]), ("", []), "the microphone is on after the user turned it off")
+
+    def test_one_engine_after_a_crash_and_a_restart_by_hand(self):
+        t, asleep, go = self.talk(), threading.Event(), threading.Event()
+        talk.time = types.SimpleNamespace(time=time.time, strftime=time.strftime, sleep=lambda s: (asleep.set(), go.wait(5)) if s == 1 else None)
+        t._mode, t.engine = "standby", Engine()
+        crash = threading.Thread(target=t.engine_died)
+        crash.start()
+        asleep.wait(5)
+        t.toggle()
+        t.toggle()
+        while not self.engines:
+            time.sleep(.01)
+        go.set()
+        crash.join(5)
+        self.assertEqual(len([e for e in self.engines if not e.ended]), 1)
+
+    def test_brain_is_opened_once(self):
+        b, term, together = self.brain(), self.terminal, threading.Barrier(2)
+        alive = b.alive
+        def at_once():
+            seen = alive()
+            try:
+                together.wait(.5)
+            except threading.BrokenBarrierError:
+                pass
+            return seen
+        b.alive = at_once
+        both = [threading.Thread(target=b.open), threading.Thread(target=b.ask, args=("hello",))]
+        [x.start() for x in both]
+        [x.join(20) for x in both]
+        self.assertEqual(term.calls.count("new-session"), 1)
+
+    def test_second_jarvis_does_not_start(self):
+        jarvis = load("jarvis")
+        started = []
+        jarvis.Monitor = lambda: started.append(1) or untouchable()
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "lock")
+            real = getattr(jarvis, "only_one", lambda *a: None)
+            jarvis.only_one = lambda: real(path, 0)
+            first = real(path, 0)
+            for way in (jarvis.alone, jarvis.main):
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as end:
+                    way()
+                self.assertFalse(end.exception.code, "the launcher would start it again")
+            self.assertEqual(started, [])
+            first.close()
+            real(path, 0).close()
+
+    def test_a_killed_jarvis_leaves_no_lock(self):
+        jarvis = load("jarvis")
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "lock")
+            code = "import sys, time, importlib.machinery as m, importlib.util as u; sys.dont_write_bytecode = True; sys.path.insert(0, %r); l = m.SourceFileLoader('j', %r); j = u.module_from_spec(u.spec_from_loader('j', l)); l.exec_module(j); held = j.only_one(%r, 0); print('held', flush=True); time.sleep(30)" % (BIN, os.path.join(BIN, "jarvis"), path)
+            child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+            self.assertEqual(child.stdout.readline(), "held\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertRaises(SystemExit, jarvis.only_one, path, 0)
+            child.kill()
+            child.wait()
+            child.stdout.close()
+            jarvis.only_one(path, 0).close()
+
+    def test_hearing_ends_without_a_word_from_the_engine(self):
+        t = self.talk()
+        t._mode, t.heard_at = "hearing", time.time() - 3600
+        t.behind = lambda work: None
+        t.tick()
+        self.assertEqual(t.mode, "standby")
+
+
+class Delivery(Case):
+    def test_ask_reports_words_that_were_never_accepted(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane, term.screen = "brain", 1, "❯ hello"
+        self.clock()
+        self.assertFalse(b.ask("hello"))
+
+    def test_dictation_that_never_ends_is_not_taken_as_sent(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane, b.recording, term.screen = "brain", 1, True, "❯ ▂\n"
+        self.clock()
+        self.assertIsNone(b.take())
+        self.assertEqual(term.keys[-1], (1, "Escape"), "or it would be sent later as well")
+
+    def test_words_left_in_the_line_while_he_works_are_sent_once(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane, b.recording, term.screen = "brain", 1, True, "❯ ▂\n"
+        def on_key(key):
+            if key == " ":
+                term.screen = "✻ Working (esc to interrupt)\n❯ 오늘 일정\n"
+        term.on_key = on_key
+        self.clock()
+        self.assertEqual(b.take(), "오늘 일정")
+        self.assertEqual([k for _, k in term.keys].count("Enter"), 1)
+
+    BUSY = "❯ (voice) build it\n⏺ Bash(sleep 14)\n  ⎿  Running…\n%s✽ Pollinating… (2s)\n────\n❯ %s\n────\n  manual mode on · esc to interrupt\n"
+    HINT = "Press up to edit queued messages"
+
+    def test_words_queued_while_he_works_were_accepted(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane, term.screen = "brain", 1, self.BUSY % ("", "")
+        def on_key(key):
+            if key == "Enter":
+                term.screen = self.BUSY % ("❯ (voice) and say hello too\n  ⎿  Queued · ctrl+x ctrl+s to send now\n", self.HINT)
+        term.on_key = on_key
+        self.clock()
+        self.assertTrue(b.ask("and say hello too"))
+        self.assertEqual([k for _, k in term.keys].count("Enter"), 1, "another Enter would send it at once")
+
+    def test_dictation_queued_while_he_works_is_taken(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane, b.recording, term.screen = "brain", 1, True, "❯ ▂\n"
+        def on_key(key):
+            if key == " ":
+                term.screen = self.BUSY % ("❯ 인사도 해 줘\n  ⎿  Queued · ctrl+x ctrl+s to send now\n", self.HINT)
+        term.on_key = on_key
+        self.clock()
+        self.assertEqual(b.take(), "인사도 해 줘")
+        self.assertNotIn("Enter", [k for _, k in term.keys])
+
+    def test_a_slow_terminal_is_not_a_loss(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane, term.screen = "brain", 1, "❯ hello\n"
+        self.clock()
+        real = b.screen
+        b.screen = lambda: "❯ \n" if talk.time.time() > 3 else real()
+        self.assertTrue(b.ask("hello"))
+
+    def test_off_while_sending_stays_off(self):
+        t = self.talk()
+        t.behind = lambda work: None
+        t._mode, t.muted = "listening", True
+        t.brain.take, t.brain.waiting = lambda: (t.stop(), "")[1], lambda: False
+        t.event({"event": "heard", "text": "오늘 일정 뭐야", "cut": ""})
+        self.assertEqual(t.mode, "")
+
+    def test_lost_words_are_admitted(self):
+        for better in (None, ""):
+            t, said = self.talk(), []
+            t.behind, t.order = lambda work: None, lambda **what: said.append(what.get("say")) or True
+            t.brain.take, t.brain.ask, t.brain.waiting = lambda: better, lambda text: False, lambda: False
+            t._mode = "listening"
+            t.event({"event": "heard", "text": "오늘 일정 뭐야", "cut": ""})
+            self.assertIn("I may have missed that, boss.", said)
+            self.assertFalse(t.pending)
+
+
+class SoundEngine(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.converse = load("converse")
+
+    def setUp(self):
+        self.events, self.emit = [], self.converse.emit
+        self.converse.emit = lambda event, **more: self.events.append(event)
+
+    def tearDown(self):
+        self.converse.emit = self.emit
+
+    def test_dropped_sentence_ends_quietly(self):
+        v = self.converse.Voice.__new__(self.converse.Voice)
+        v.jobs, v.count, v.worker = {1: queue.Queue()}, 1, None
+        v.jobs[1].put("a.wav")
+        parts = v.parts(1)
+        next(parts)
+        v.drop()
+        self.assertEqual(list(parts), [])
+
+    def test_turn_ends_when_the_microphone_goes_away(self):
+        converse, np = self.converse, self.converse.np
+        c = converse.Conversation("/nonexistent")
+        left = [np.full(converse.FRAME, 9000, np.int16).tobytes()] * 12
+        device = types.SimpleNamespace(stdin=io.BytesIO(), stdout=types.SimpleNamespace(read=lambda n: left.pop() if left else b""), stderr=(),
+                                       wait=lambda: 3, returncode=3)
+        class Enough(Exception):
+            pass
+        def stop(seconds):
+            raise Enough
+        saved = {k: getattr(converse, k) for k in ("Detector", "Owner", "subprocess", "time")}
+        converse.Detector, converse.Owner = lambda: lambda frame: .9, lambda: None
+        converse.subprocess = types.SimpleNamespace(Popen=lambda *a, **k: device, PIPE=-1)
+        converse.time = types.SimpleNamespace(time=time.time, sleep=stop)
+        try:
+            self.assertRaises(Enough, c.hear)
+        finally:
+            for name, value in saved.items():
+                setattr(converse, name, value)
+        self.assertEqual([e for e in self.events if e in ("speech", "ignored")], ["speech", "ignored"])
+        self.assertFalse(c.hold)
+
+
+class Sessions(unittest.TestCase):
+    def test_jarvis_is_not_tied_to_the_pane_that_started_it(self):
+        with unittest.mock.patch.dict(os.environ, {"REX_BLOCK": "block:x", "REX_SESSION": "session:x"}):
+            load("jarvis").see_every_session()
+            self.assertNotIn("REX_BLOCK", os.environ)
+            self.assertNotIn("REX_SESSION", os.environ)
+
+
+class Types(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("uvx"), "uvx is not installed")
+    def test_every_outcome_is_handled(self):
+        done = subprocess.run([os.path.join(os.path.dirname(os.path.realpath(__file__)), "types")], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+
+class Document(unittest.TestCase):
+    FILES = ("jarvis", "jarvis_talk.py", "jarvis_approve.py", "jarvis_gate.py", "jarvis_world.py", "converse", "voice")
+
+    def test_it_describes_this_code(self):
+        found = hashlib.sha256()
+        for name in self.FILES:
+            with open(os.path.join(BIN, name), "rb") as f:
+                found.update(f.read())
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "reports", "statemachine.md"), encoding="utf-8") as f:
+            stamp = re.search("코드 지문: `(.*?)`", f.read())[1]
+        self.assertEqual(stamp, found.hexdigest()[:16], "review reports/statemachine.md, then write the second value into it")
+
+
+if __name__ == "__main__":
+    unittest.main()

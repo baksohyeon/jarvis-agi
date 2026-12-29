@@ -1,0 +1,79 @@
+#!/usr/bin/python3
+"""lab JSON   Gives one order to Jarvis's workspace, opening it if needed, and prints what happened.
+
+lab '{"show": "expo"}'       ready-made: expo, atom, reactor
+lab '{"show": {"file": "~/x.usdz"}}'   usdz, obj, stl, dae
+lab '{"show": {"title": "Jet engine", "parts": [{"name": "Fan", "shape": "box", "size": [w,h,d], "at": [x,y,z],
+     "turn": [degrees x,y,z], "copies": 12, "orbit": 0.6, "spin": 1, "color": "ice|warm|white"}]}}'
+  sizes: box [w,h,d]  sphere [r]  cylinder [r,h]  cone [top,bottom,h]  torus [ring,pipe]  tube [in,out,h]  capsule [r,h]
+  path uses "points". y is up. copies stand in a circle of radius orbit around the part's own y axis.
+other orders: highlight NAME ("" for all), remove NAME or [NAMES], restore, explode 0..3, scale FACTOR, spin SPEED,
+  dismiss, panel {title, text}, clear, hands true|false, close. Several may go in one JSON.
+  home true|false (the desktop), world {agents: [{id, name, state, text}], events: [{at: "16:00", end, title}]}
+lab --build   compiles the app
+"""
+import json, os, shutil, subprocess, sys, time
+
+HOME = os.path.expanduser("~/.local/share/jarvis-tts/lab")
+APP = os.path.join(HOME, "Jarvis Lab.app")
+BINARY = APP + "/Contents/MacOS/lab"
+HERE = os.path.dirname(os.path.abspath(__file__))
+PLIST = """<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.jarvis.lab</string><key>CFBundleName</key><string>Jarvis Lab</string>
+<key>CFBundleExecutable</key><string>lab</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/>
+<key>NSCameraUseContinuityCameraDeviceType</key><true/>
+<key>NSCameraUsageDescription</key><string>홀로그램을 손으로 움직일 때만 카메라로 손을 봅니다. 영상은 저장하거나 보내지 않습니다.</string>
+</dict></plist>"""
+
+
+def build():
+    os.makedirs(os.path.dirname(BINARY), exist_ok=True)
+    with open(APP + "/Contents/Info.plist", "w", encoding="utf-8") as f:
+        f.write(PLIST)
+    if not os.path.exists(HOME + "/earth.bin"):
+        subprocess.run([os.path.join(HERE, "earth.py"), HOME + "/earth.bin"], check=True)
+    main = os.path.join(HOME, "main.swift")
+    shutil.copy(os.path.join(HERE, "lab.swift"), main)
+    subprocess.run(["xcrun", "swiftc", "-suppress-warnings", "-O", "-o", BINARY, main, os.path.join(HERE, "world.swift")], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", APP], check=True, capture_output=True)
+
+
+def running():
+    return subprocess.run(["pgrep", "-f", BINARY], capture_output=True).returncode == 0
+
+
+def order(what, wait=8):
+    if not running():
+        if "close" in what:
+            return None
+        for folder in ("in", "out"):
+            os.makedirs(os.path.join(HOME, folder), exist_ok=True)
+            for old in os.listdir(os.path.join(HOME, folder)):
+                os.remove(os.path.join(HOME, folder, old))
+        subprocess.run(["open", "-g", APP], check=True)
+    name = "%d.json" % time.time_ns()
+    path = os.path.join(HOME, "in", name)
+    with open(path + ".part", "w", encoding="utf-8") as f:
+        json.dump(what, f, ensure_ascii=False)
+    os.rename(path + ".part", path)
+    answer, deadline = os.path.join(HOME, "out", name), time.time() + wait
+    while time.time() < deadline:
+        if os.path.exists(answer):
+            with open(answer, encoding="utf-8") as f:
+                text = f.read()
+            os.remove(answer)
+            return text
+        time.sleep(.03)
+    raise TimeoutError("the workspace did not answer")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--build"]:
+        build()
+    elif len(sys.argv) == 2 and sys.argv[1].lstrip().startswith("{"):
+        try:
+            print(order(json.loads(sys.argv[1])) or "already closed")
+        except (ValueError, TimeoutError) as e:
+            sys.exit("lab: %s" % e)
+    else:
+        print(__doc__)
