@@ -62,6 +62,8 @@ FILLER_SECONDS = 2.2
 PROGRESS = ("Still on it, boss.", "Still digging, boss.", "A little longer, if you please.", "The wheels are still turning, boss.")
 PROGRESS_SECONDS = (12, 12, 45, 90)
 HINT_SECONDS = (4, 6, 9, 14, 20)
+NOT_THE_OWNER = "다른 분 목소리로 들려 넘어갔습니다"
+NOT_UNDERSTOOD = "말씀을 알아듣지 못했습니다"
 FOLLOW_SECONDS = 45
 HEARING_SECONDS = 90
 WAKE = re.compile(r"(헤이|저기|야|hey|okay|ok)?[ ,]*((?<![가-힣])|(?<=야))([자차짜쟈챠재제저져][ ]?[비삐피빗뷔]|잡이|짭이)[ ]?[스쓰수쑤즈슈]+(야|님|아|씨)?(?![가-힣])[ ,.!?~]*"
@@ -688,7 +690,7 @@ class Talk:
         with self.turn:
             if (early and mine == self.watches and seen == self.answers and not self.said_early
                     and squash(early) not in self.recent and self.say(early)):
-                self.said_early, self.pending, self.spoke = early, False, True
+                self.said_early, self.spoke = early, True
                 self.remember(early)
 
     def fill(self, now):
@@ -767,6 +769,9 @@ class Talk:
             self.answers += 1
             if not self.brain.beating:
                 self.pending = self.brain.more and not self.stopped
+                if self.pending and self.mode == "listening":
+                    self.mode = "thinking"
+                    self.behind(self.watch)
             if ko:
                 self.subtitle(said, ko)
             if not text.strip("- \n"):
@@ -783,7 +788,7 @@ class Talk:
             if said and self.mode in ("", "waking") and not self.muted:
                 threading.Thread(target=self.speak_up, args=(said,), daemon=True).start()
             elif self.muted:
-                self.mode = "listening" if self.mode else ""
+                self.mode = ("thinking" if self.pending else "listening") if self.mode else ""
             elif not said or squash(said) == squash(early) or self.dismissed():
                 self.rest()
             elif self.say(said):
@@ -844,6 +849,8 @@ class Talk:
             return
         if not self.mode:
             return
+        if kind == "stranger" and not self.pending and (self.mode != "standby" or e.get("named")):
+            self.light.show(who="note", text=NOT_THE_OWNER)
         if self.mode == "standby" and kind in ("speech", "ignored", "heard", "stranger"):
             if kind != "heard" or (called(e["text"]) is None and not IRON_MAN.search(e["text"])):
                 return
@@ -857,6 +864,8 @@ class Talk:
         elif kind in ("quiet", "ignored", "stranger"):
             if kind == "quiet":
                 self.said_at = time.time()
+            if kind == "ignored" and self.mode == "hearing" and not self.pending and not e.get("text"):
+                self.light.show(who="note", text=NOT_UNDERSTOOD)
             self.mode = "thinking" if self.pending else "listening"
             if kind == "stranger":
                 self.behind(lambda: (self.brain.drop(), time.sleep(.3), self.brain.dictate()))

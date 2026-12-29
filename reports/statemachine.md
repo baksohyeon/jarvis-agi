@@ -2,11 +2,13 @@
 
 감사 기준: 커밋 `979eb2c` (2026-12-28). 요청 원문: `reports/statemachine-request.md`.
 
-상태 (2026-12-29): 재현한 결함 14건과 실제 사용 중에 드러난 E1, 리뷰에서 나온 F1~F3을 모두 고쳤다.
+상태 (2026-12-29): 재현한 결함 14건과 실제 사용 중에 드러난 E1, 리뷰에서 나온 F1~F3, 무음 실주행에서 나온 G1~G4를 모두 고쳤다.
 
 확인: `~/.local/share/jarvis-tts/bin/python -W ignore test/statemachine_test.py`
 
-코드 지문: `d900ca1a9dbc5471`
+사건 순서 전수 탐색: `/usr/bin/python3 test/statemachine_orders.py 9` (옛 코드는 `JARVIS_BIN=폴더`로 가리킨다)
+
+코드 지문: `026f4488b49e3662`
 
 이 파일들이 바뀌면 위 시험이 실패한다. 상태와 전이가 그대로인지 보고, 달라졌으면 문서를 고친 뒤 시험이 알려 주는 새 지문을 적는다.
 
@@ -43,12 +45,13 @@
 | `""` | toggle | `waking` |
 | `waking` | engine `ready` | `standby` |
 | `standby` | 이름이 든 `heard` | `listening` (이름만) 또는 `thinking` |
-| `standby` | `speech`, `ignored`, `stranger`, 이름 없는 `heard` | `standby` (버린다) |
+| `standby` | `speech`, `ignored`, `stranger`, 이름 없는 `heard` | `standby` (버린다). 다른 사람이 이름을 불렀으면(`stranger`의 `named`) 그렇다고 화면에 알린다 |
 | `standby` | 홀로그램 클릭 | `listening` |
 | `standby`, `listening` 등 | `speaking` | `speaking` |
 | `listening`, `thinking`, `speaking` | `speech` | `hearing` |
 | `hearing` | `heard` | `thinking`, 또는 멈춤·동작 명령이면 `listening` |
-| `hearing`, `speaking` | `ignored`, `stranger`, `quiet` | 답을 기다리면(`pending`) `thinking`, 아니면 `listening` |
+| `hearing`, `speaking` | `ignored`, `stranger`, `quiet` | 답을 기다리면(`pending`) `thinking`, 아니면 `listening`. 이때 말을 넘긴 까닭(다른 목소리, 못 알아들음)을 3.5초 보여 준다 |
+| `listening` | 두뇌가 말을 했지만 일이 남음 (`reply`, `more`) | `thinking`, 다시 지켜본다 |
 | `hearing` | 90초 동안 아무 사건 없음 (`tick`) | `standby` |
 | `listening`, `thinking` | 45초 조용함 (`tick`) | `standby` |
 | `listening`, `hearing`, `thinking`, `speaking` | 클릭 | `standby` |
@@ -182,6 +185,8 @@ macOS가 그리기 신호를 끊어도 창과 프로그램은 살아 있어 겉�
 | M2 | 들은 말은 전달되거나, 전달하지 못했다고 알린다 | C1, C2, E1 |
 | M3 | 시작된 차례는 끝난다 | B5, D1 |
 | M4 | 버린 문장은 조용히 끝난다 | D2 |
+| M5 | 답을 기다리는 동안은 `thinking`으로 보이고 `watch`가 지켜본다 | G1 |
+| M6 | 들은 말을 넘기면 까닭이 보인다 | G2, G3 |
 
 ## 이슈 (영향 순)
 
@@ -238,6 +243,17 @@ macOS가 그리기 신호를 끊어도 창과 프로그램은 살아 있어 겉�
 | F2 | 터미널이 1.6초 넘게 늦으면 전달된 말을 놓쳤다고 한다 | `test_a_slow_terminal_is_not_a_loss` | `SLOW_SECONDS` 더 기다린 뒤 입력 줄을 비운다 |
 | F3 | 보내는 중에 끄면 `listening`으로 돌아온다 | `test_off_while_sending_stays_off` | `mode`가 있을 때만 바꾼다 |
 
+### 이슈 6. 왜 답이 없는지 알 수 없음
+
+애플 음성을 가짜 마이크로 넣고 실제 엔진, Whisper, 두뇌까지 소리 없이 돌려 찾았다 (2026-12-29 13:48~14:00).
+
+| | 결함 | 증거 | 고침 |
+|---|---|---|---|
+| G1 | 첫마디를 미리 말하면 `pending`이 꺼진다. 두뇌가 일을 계속해도 `listening`으로 보이고, 점과 소리가 없고, `watch`가 끝나 두뇌 창의 승인도 안 보인다 | 실주행: "Let me check, boss." 뒤 12초 동안 표시 없음. 순서 163,942가지 중 1,532가지가 이 상태. 고친 뒤 166,016가지 중 0 | `speak_early`는 `pending`을 끄지 않는다. 끝났는지는 기록(`more`)만 정한다. `reply`가 `listening`을 `thinking`으로 되돌린다 |
+| G2 | 다른 사람 목소리로 판단해 넘겨도 화면에 아무 말이 없다 | 실제 사용 중인 자비스에서 13:46:14, 13:46:19에 `other`로 넘겼지만 화면은 그대로 | "다른 분 목소리로 들려 넘어갔습니다". 쉬는 중에는 이름을 불렀을 때만 |
+| G3 | 주인의 말을 글자로 옮기지 못해도 아무 말이 없다 | 시험 `test_words_not_understood_are_told` | "말씀을 알아듣지 못했습니다" |
+| G4 | Claude Code 받아쓰기 글자가 없으면 말이 끝났는지 보지 않고 0.64초에 끊는다 | 실주행: 1초 쉰 한 문장이 둘로 갈라졌다 | 받아쓰기 글자가 없으면 Whisper 초안으로 판단한다. 초안은 1.4초까지만 기다린다 |
+
 ## 멱등성
 
 | 동작 | 두 번 하면 | 판정 |
@@ -250,6 +266,9 @@ macOS가 그리기 신호를 끊어도 창과 프로그램은 살아 있어 겉�
 | `lab` 명령 | `explode 1.3`은 같은 결과, `scale 1.6`은 곱해진다 (문서 설명만 봄) | 확인하지 못함 |
 
 ## 가설 (재현하지 않음, 고치지 않음)
+
+- 답이 나오려는 순간 옆 사람이 말하면, 그 말이 끝나고 목소리를 확인할 때까지 답이 미뤄진다. 실주행에서 약 2.5초였다. 주인이 끼어든 것인지 먼저 알 수 없어서 그대로 둔다.
+- 엔진이 죽었다 살아나면 `standby`가 되어 다시 이름을 불러야 한다. 실주행에서 약 6.5초 걸렸다. 의도한 동작이다.
 
 - 받아쓰기 뒤 Claude Code가 `Transcribing` 상태로 오래 있으면 `recording()`이 알아보지 못한다 (문자열만 확인).
 - `take`가 `None`을 준 뒤 받아쓰기가 늦게 스스로 전송되면 같은 말이 두 번 간다.

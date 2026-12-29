@@ -339,6 +339,7 @@ class Conversation:
         self.sounds, self.audio = queue.Queue(), None
         self.shape, self.began = [], 0
         self.soft = os.path.join(folder, "cue.wav")
+        self.guess = (0, "")
 
     def order(self, line):
         try:
@@ -473,11 +474,11 @@ class Conversation:
         emit("ready")
         draft, named = "", ()
         while True:
-            sound, speaking, final, pieces, no = self.sounds.get()
+            sound, speaking, final, pieces, no, number = self.sounds.get()
             if sound is None:
                 if mine and not resting:
                     keep(whole, draft, time.time())
-                self.settle(draft, speaking, mine)
+                self.settle(draft, speaking, mine, resting and likeness > NAMED)
                 named = ()
                 continue
             resting, whole = self.resting, sound
@@ -491,13 +492,15 @@ class Conversation:
                 print("%s name %.2f %s" % (time.strftime("%H:%M:%S"), likeness, "yes" if mine else "no"), file=sys.stderr, flush=True)
             if mine and owner.seconds < SHORT_SECONDS and (resting or called(sound) > NAMED):
                 draft = "자비스"
+                self.guess = (number, draft)
                 if final:
-                    self.settle(draft, speaking, mine)
+                    self.settle(draft, speaking, mine, resting and likeness > NAMED)
                 continue
             if not mine:
                 draft = ""
+                self.guess = (number, draft)
                 if final:
-                    self.settle(draft, speaking, mine)
+                    self.settle(draft, speaking, mine, resting and likeness > NAMED)
                 continue
             try:
                 result = transcribe(sound, language="ko")
@@ -507,19 +510,20 @@ class Conversation:
                 emit("error", text="음성 인식 실패: %s" % e)
                 text = ""
             draft = "" if text.strip(" .") in INVENTED else text
+            self.guess = (number, draft)
             if resting:
                 draft = "\u0001" + draft if draft else "자비스"
             if final:
                 if not resting:
                     keep(whole, draft, time.time())
-                self.settle(draft, speaking, mine)
+                self.settle(draft, speaking, mine, resting and likeness > NAMED)
 
-    def settle(self, text, speaking, mine):
+    def settle(self, text, speaking, mine, named=False):
         paused = self.hold
         if not mine:
             self.resume(drop=False)
             if paused:
-                emit("stranger")
+                emit("stranger", named=bool(named))
             return
         ignored = ignorable(text, speaking)
         cut = self.resume(drop=not ignored and bool(self.now))
@@ -576,7 +580,7 @@ class Conversation:
 
     def frames(self, stream, last_resort):
         turns, sure, speaking, seen, loud, drafted = Turns(), Detector(), "", 0, False, False
-        owner, doubted, ended = Owner(), 0, None
+        owner, doubted, ended, drafts = Owner(), 0, None, 0
         while True:
             raw = stream.read(FRAME * 2)
             if len(raw) < FRAME * 2:
@@ -597,11 +601,12 @@ class Conversation:
                     doubted = 0
                     self.pause()
                     emit("speech", over=True)
-            turns.limit = patience(self.words)
+            guess = self.words or (self.guess[1] if drafted and self.guess[0] == drafts else "")
+            turns.limit = LONG_FRAMES if drafted and not self.words and self.guess[0] != drafts else patience(guess)
             result = turns.feed(frame, sure(frame), bool(self.now), self.resting)
             if isinstance(result, str) and result == "draft":
-                drafted = True
-                self.sounds.put((turns.so_far(), speaking, False, turns.pieces, turns.no))
+                drafted, drafts = True, drafts + 1
+                self.sounds.put((turns.so_far(), speaking, False, turns.pieces, turns.no, drafts))
             elif isinstance(result, str):
                 drafted = False
                 speaking = " ".join([self.now] + list(self.todo)) if self.now else ""
@@ -614,8 +619,8 @@ class Conversation:
                     emit("speech", over=False)
             elif result is not None:
                 same = drafted and turns.resumed == 0
-                ended = time.time(), turns.limit * FRAME / 16000, self.words[-12:]
-                self.sounds.put((None if same else result, speaking, True, turns.pieces, turns.no))
+                ended = time.time(), turns.limit * FRAME / 16000, guess[-12:]
+                self.sounds.put((None if same else result, speaking, True, turns.pieces, turns.no, drafts))
 
     def commands(self):
         for line in sys.stdin:

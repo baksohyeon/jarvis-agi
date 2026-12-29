@@ -361,6 +361,107 @@ class SoundEngine(unittest.TestCase):
         self.assertEqual([e for e in self.events if e in ("speech", "ignored")], ["speech", "ignored"])
         self.assertFalse(c.hold)
 
+    def turns(self, drafts, pause):
+        converse, np = self.converse, self.converse.np
+        c = converse.Conversation("/nonexistent")
+        seconds = lambda s: int(s * 16000 / converse.FRAME)
+        voice = [.99] * seconds(1) + [0] * seconds(pause) + [.99] * seconds(1) + [0] * seconds(2.5)
+        frames, left, whole = iter(voice), [len(voice)], []
+
+        class Sounds:
+            def put(self, sound):
+                if sound[2]:
+                    whole.append(sound)
+                elif drafts:
+                    c.guess = (sound[5], drafts[min(len(whole), len(drafts) - 1)])
+
+        def read(n):
+            left[0] -= 1
+            return np.full(converse.FRAME, 900, np.int16).tobytes() if left[0] >= 0 else b""
+        saved = {k: getattr(converse, k) for k in ("Detector", "Owner")}
+        converse.Detector, converse.Owner = lambda: lambda frame: next(frames), lambda: None
+        c.sounds = Sounds()
+        try:
+            c.frames(types.SimpleNamespace(read=read), True)
+        finally:
+            for name, value in saved.items():
+                setattr(converse, name, value)
+        return len(whole)
+
+    def test_whisper_words_also_decide_when_a_sentence_is_over(self):
+        self.assertEqual(self.turns(["모델 터보 말고 그냥", "원래대로 돌리자"], 1.0), 1)
+        self.assertEqual(self.turns(["오늘 일정 알려줘"], 1.0), 2)
+        self.assertEqual(self.turns(["모델 터보 말고 그냥"], 1.8), 2, "nobody is waited for without end")
+        self.assertEqual(self.turns([], 1.8), 2, "a draft that never comes does not hold the turn")
+
+
+class Silence(Case):
+    """The owner can always see why no answer comes."""
+
+    def awake(self):
+        t = self.talk()
+        t.behind = lambda work: self.later.append(work)
+        t.order = lambda **what: self.said.append(what) or True
+        self.later, self.said = [], []
+        t.mode = "listening"
+        del self.shown[:]
+        return t
+
+    def notes_shown(self):
+        return [e["text"] for e in self.shown if e.get("who") == "note"]
+
+    def test_a_strange_voice_is_seen_to_be_ignored(self):
+        t = self.awake()
+        for event in ({"event": "speech", "over": False}, {"event": "stranger"}):
+            t.event(event)
+        self.assertEqual((t.mode, self.notes_shown()), ("listening", [talk.NOT_THE_OWNER]))
+
+    def test_at_rest_only_a_strange_voice_that_calls_him_is_told(self):
+        for named, shown in ((False, []), (True, [talk.NOT_THE_OWNER])):
+            t = self.awake()
+            t.mode = "standby"
+            t.event({"event": "stranger", "named": named})
+            self.assertEqual((t.mode, self.notes_shown()), ("standby", shown))
+
+    def test_a_strange_voice_does_not_cover_the_owner_s_question(self):
+        t = self.awake()
+        t.pending = True
+        t.event({"event": "stranger"})
+        self.assertEqual((t.mode, self.notes_shown()), ("thinking", []))
+
+    def test_words_not_understood_are_told(self):
+        t = self.awake()
+        t.event({"event": "speech", "over": False})
+        t.event({"event": "ignored", "text": ""})
+        self.assertEqual(self.notes_shown(), [talk.NOT_UNDERSTOOD])
+        t = self.awake()
+        t.mode = "speaking"
+        t.event({"event": "ignored", "text": "응"})
+        self.assertEqual(self.notes_shown(), [], "a nod while he speaks is not a question")
+
+    def test_work_after_the_first_words_still_counts_as_thinking(self):
+        t = self.awake()
+        t.pending, t.mode, t.watches = True, "thinking", 1
+        t.brain.early = lambda: "Let me check, boss."
+        t.speak_early(1)
+        t.event({"event": "speaking"})
+        t.event({"event": "quiet"})
+        self.assertEqual((t.mode, t.pending), ("thinking", True), "the transcript has not said that the answer is complete")
+        t.brain.more = True
+        t.reply("Let me check, boss.")
+        self.assertEqual((t.mode, t.pending), ("thinking", True))
+        t.brain.more = False
+        t.reply("All clear, boss.")
+        self.assertFalse(t.pending)
+
+    def test_an_answer_that_goes_on_is_watched_again(self):
+        t = self.awake()
+        t.brain.more = True
+        t.reply("Let me check, boss.")
+        self.assertTrue(t.pending)
+        self.assertEqual(t.mode, "thinking", "waiting for an answer is never shown as listening")
+        self.assertIn(t.watch, self.later)
+
 
 class Sessions(unittest.TestCase):
     def test_jarvis_is_not_tied_to_the_pane_that_started_it(self):

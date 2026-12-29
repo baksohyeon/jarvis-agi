@@ -378,7 +378,7 @@ struct Words: View {
         let thinking = s.mode == "thinking" && s.approve.isEmpty
         if !s.text.isEmpty || thinking {
             VStack(spacing: 5) {
-                if !s.text.isEmpty { Text(s.text).font(.system(size: 21, weight: .medium)).foregroundStyle(s.who == "you" ? .white : ice) }
+                if !s.text.isEmpty { Text(s.text).font(.system(size: s.who == "note" ? 15 : 21, weight: .medium)).foregroundStyle(s.who == "note" ? .white.opacity(0.7) : s.who == "you" ? .white : ice) }
                 if !s.ko.isEmpty { Text(s.ko).font(.system(size: 21)).foregroundStyle(.white.opacity(0.95)) }
                 if thinking { Thinking().padding(.top, s.text.isEmpty ? 0 : 4) }
             }
@@ -563,7 +563,7 @@ DispatchQueue.global().async {
                 state.ko = e["ko"] as? String ?? ""
                 let stamp = Date()
                 state.textAt = stamp
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6 + Double(t.count) / 12) { if state.textAt == stamp { state.text = "" } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + (state.who == "note" ? 3.5 : 6 + Double(t.count) / 12)) { if state.textAt == stamp { state.text = "" } }
             }
             if let a = e["approve"] as? String { state.approve = a }
             if let n = e["ticket"] as? Int { state.ticket = n }
