@@ -8,29 +8,37 @@ Say "Jarvis" and talk to your Mac. It answers aloud, shows English and Korean su
 
 ## Install / 설치
 
-Paste this into Claude Code. 아래 문장을 Claude Code에 붙여 넣으세요.
+Paste this into your agent. 아래 문장을 당신의 에이전트에 붙여 넣으세요.
 
 ```
 Install https://github.com/baksohyeon/jarvis-agi for me. Read llms.txt in that repository and follow it.
 ```
 
-You need a Mac with Apple silicon and a Claude account. Your agent does the rest.
-Apple 칩 Mac과 Claude 계정만 있으면 나머지는 에이전트가 합니다.
+You need a Mac with Apple silicon. Your agent does the rest.
+Apple 칩 Mac만 있으면 나머지는 에이전트가 합니다.
+
+For now, Jarvis thinks and takes dictation through Claude Code, so it needs a Claude account whichever agent installs it.
+지금은 자비스의 두뇌와 받아쓰기가 Claude Code로 돌아가서, 어떤 에이전트로 설치하든 Claude 계정이 필요합니다.
 
 ## Good to know / 알아 두세요
 
-- It listens for its name on your Mac. Once awake, it uses Claude Code dictation: the sound your microphone picks up, including other people nearby, and the text go to Anthropic under your Claude account.
-  이름은 이 Mac 안에서만 듣습니다. 깨어난 뒤에는 Claude Code 받아쓰기를 써서, 옆 사람 말을 포함해 마이크에 들린 소리와 글자가 내 Claude 계정으로 Anthropic에 갑니다.
+- It listens for its name on your Mac. Once awake, it uses your agent's dictation: the sound your microphone picks up, including other people nearby, and the text go to the company behind that agent, today Anthropic, under your account.
+  이름은 이 Mac 안에서만 듣습니다. 깨어난 뒤에는 당신의 에이전트가 받아쓰기를 해서, 옆 사람 말을 포함해 마이크에 들린 소리와 글자가 내 계정으로 그 에이전트의 회사(지금은 Anthropic)에 갑니다.
 - The conversation is kept as text on your Mac, in `~/.local/share/jarvis-tts/conversation.log`.
   대화는 이 Mac의 위 파일에 글로 남습니다.
-- It is not a sandbox. It runs commands and uses your connected services by itself, in Claude Code's auto mode, and may change or delete things without asking.
-  격리된 환경이 아닙니다. Claude Code의 auto 모드로 명령과 연결된 서비스를 직접 쓰고, 묻지 않고 바꾸거나 지울 수도 있습니다.
+- It is not a sandbox. It runs commands and uses your connected services by itself, in your agent's auto mode, and may change or delete things without asking.
+  격리된 환경이 아닙니다. 에이전트의 auto 모드로 명령과 연결된 서비스를 직접 쓰고, 묻지 않고 바꾸거나 지울 수도 있습니다.
 - A short list always waits for your approval by voice or click, such as `rm -r`, forced pushes, and some Slack, Google Drive, Notion and Bear actions. Plain `rm FILE`, scripts and sending mail are not on it. The list is in `bin/jarvis_gate.py`.
   `rm -r`, 강제 push, 일부 Slack·Google Drive·Notion·Bear 작업처럼 정해 둔 몇 가지만 말이나 클릭으로 승인할 때까지 기다립니다. `rm 파일`, 스크립트, 메일 보내기는 막지 않습니다.
-- Your own Claude Code settings, including deny rules and hooks, are not loaded.
-  내 Claude Code 설정에 둔 거절 규칙과 훅은 적용되지 않습니다.
+- Your agent's own settings, including deny rules and hooks, are not loaded.
+  내 에이전트 설정에 둔 거절 규칙과 훅은 적용되지 않습니다.
 - Enrol your voice. Until you do, anyone it hears can give orders, and approval works only by click or typing.
   목소리를 등록하세요. 등록하기 전에는 누구의 말이든 따르고, 승인은 클릭이나 글로만 받습니다.
+
+## Looks / 시안
+
+Three other designs, and how to have your agent draw new ones: [looks](looks/README.md)
+다른 시안 세 개와, 에이전트에게 새 시안을 맡기는 방법이 있습니다.
 
 ## Licence
 

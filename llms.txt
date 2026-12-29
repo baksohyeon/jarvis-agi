@@ -37,6 +37,7 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - What it knows about the user: `jarvis-notes.md`
 - Lighter speech recognition for a small Mac: quit Jarvis, then `open --env JARVIS_WHISPER=turbo ~/Applications/Jarvis.app`. It understands Korean less well.
 - A separate Claude account for Jarvis: sign in once with `CLAUDE_CONFIG_DIR=~/.local/share/jarvis-tts/claude claude` in this folder, and trust the folder.
+- Other looks, and how to design a new one with several agents: `looks/README.md`
 - Another hologram: `xcrun swiftc -O -o ~/.local/share/jarvis-tts/hologram looks/ironman1.swift`
 - Calendar and mail: the user connects them in Claude Code with `/mcp`.
 - Rex and Orca are optional. With them, Jarvis shows approval requests from other coding agents.
