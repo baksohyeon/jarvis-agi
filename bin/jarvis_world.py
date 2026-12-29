@@ -33,12 +33,10 @@ def doing(agent, resident, now):
     return "watching" if silent or over else "working"
 
 
-def desks(worktrees, now):
+def desk(w, now):
     found = {}
-    for w in worktrees:
-        if not w.get("liveTerminalCount"):
-            continue
-        status, agents = w.get("status") or "", w.get("agents", [])
+    if w.get("liveTerminalCount"):
+        status, agents = w.get("status") or "", w.get("agents") or []
         resident = (w.get("path") or "").startswith(BOTS) or any(a.get("botLatestRequest") for a in agents)
         name = w["repo"] if w["displayName"] in ("main", "master", "dev") and w.get("repo") else w["displayName"]
         busy = [(a, state) for a in agents if (state := doing(a, resident, now))]
@@ -50,6 +48,16 @@ def desks(worktrees, now):
         if unseen or not busy:
             state = "blocked" if unseen else "resident" if resident else "working" if status == "working" and not agents else "idle"
             found["orca:" + w["worktreeId"]] = (name, state, "")
+    return found
+
+
+def desks(worktrees, now):
+    found = {}
+    for w in worktrees:
+        try:
+            found.update(desk(w, now))
+        except (AttributeError, KeyError, TypeError):
+            continue
     return found
 
 
@@ -176,6 +184,8 @@ def test():
     assert kind(home, state="done") == ["resident"] and kind(office, state="done") == ["idle"], "a resting bot is still a bot"
     assert kind(home, state="blocked") == ["blocked"], "a bot that needs the boss says so"
     assert len(desks([dict(office, agents=[fresh, dict(fresh, address="term_4")])], now)) == 2, "each agent counts once"
+    odd = [dict(office, agents=None), dict(office, agents=[None]), {"liveTerminalCount": 1}, None, dict(office, worktreeId="n", agents=[dict(fresh, updatedAt="soon")]), dict(office, worktreeId="good", agents=[fresh])]
+    assert desks(odd, now)["orca:term_3"] == ("x", "working", ""), "one odd workspace does not hide the others"
     noon = time.mktime(time.strptime("2026-12-28 12:00", "%Y-%m-%d %H:%M"))
     up = sky({"a": ("secret name", "working", ""), "b": ("y", "idle", "")}, [{"at": "11:00"}, {"at": "13:00", "title": "secret"}, {"at": "bad"}], noon)
     assert up == {"working": [zlib.crc32(b"a")], "watching": [], "blocked": [], "resident": [], "serving": [], "meeting": noon + 3600}, up
