@@ -2,7 +2,7 @@
 
 코드만 읽어서는 알 수 없는 것만 적는다: 지켜야 할 약속, 그 이유, 버린 설계, 알고 있는 빈틈. 전이의 세부와 문턱값은 코드가 원본이다.
 
-범위: 음성 대화(`bin/jarvis*`, `converse`, `voice`)와 홀로그램 창의 상태. 
+범위: 음성 대화(`bin/jarvis*`, `converse`, `voice`)와 홀로그램 창의 상태. 손으로 창 옮기기는 `design/`.
 
 ## 깨어 있음
 
@@ -35,6 +35,58 @@ stateDiagram-v2
 | 다시 켠 뒤에는 `standby` | 의도한 동작이다. 이름을 다시 불러야 한다 |
 
 마이크: 음소거는 잠든 것이 아니다. 음소거해도 글 입력과 말하기는 된다. Claude Code의 받아쓰기는 스스로 녹음하므로 마이크가 그냥 열려 있을 때만 켠다.
+
+## 상태 타입
+
+타입은 `bin/jarvis_state.py`, 승인 호출은 `bin/jarvis_gate.py`에 있다.
+
+| 상태 | 모양 | 타입이 막는 조합 |
+|---|---|---|
+| 깨어 있음 | `Off(turn)` \| `Waking(turn, deaf, engine)` \| `Awake(at, turn, deaf, engine)` | 꺼졌는데 엔진이 있음, 꺼졌는데 deaf |
+| 차례 | `IDLE` \| `AWAITING` \| `DISMISSED` | 답을 기다리면서 보낸 것 |
+| 마이크 | `Voice` \| `Ptt(held)` \| `Muted(then)` | 음소거인데 키를 누르고 있음, 음성 감지인데 누름 |
+| 승인 호출 | `Asked` \| `OwnHeld(run)` \| `Licensed(until)` | 한 호출이 대기이면서 허가 |
+| 창의 모드 | `hologram.swift`의 `enum Mode` | 없는 모드 |
+
+타입이 아니라 시험이 지키는 것: `listening`이면서 `AWAITING`인 상태는 사건 하나를 처리하는 동안에만 있다(`test/statemachine_swift.py`가 사건 경계에서 0인지 센다). 카드와 번호(ticket)는 `drawing` 잠금으로 함께 바뀌고 함께 읽는다.
+
+상태를 바꾸는 곳은 `step(상태, 사건)` 하나이고 한 잠금 안에서 돈다. 화면과 엔진에 알리는 일은 그 잠금 밖에서 한다. 사건마다의 다른 일(말하기, 두뇌에 보내기)은 `Talk`의 처리기에 있다.
+
+## 전이 테이블
+
+`—`는 그 상태에서 아무 일도 아닌 사건이다. "답 대기"는 차례가 `AWAITING`인지다. 시험(`test/statemachine_test.py`의 `Table`)이 이 표를 코드와 대조하므로 코드를 바꾸면 여기도 바꾼다.
+
+| 사건 | 일어나는 때 | 답 대기 | off | waking | standby | listening | hearing | thinking | speaking |
+|---|---|---|---|---|---|---|---|---|---|
+| `wake` | 켜기 | 무관 | waking | — | — | — | — | — | — |
+| `off` | 끄기, 거듭 실패 | 무관 | off | off | off | off | off | off | off |
+| `engine` | 엔진을 띄움 | 무관 | waking | waking | standby | listening | hearing | thinking | speaking |
+| `lost` | 엔진이 죽음 | 무관 | — | waking | waking | waking | waking | waking | waking |
+| `deaf` | 엔진의 deaf | 무관 | — | waking | standby | listening | hearing | thinking | speaking |
+| `standby` | 준비됨, 클릭으로 보냄, 조용함 | 무관 | — | standby | standby | standby | standby | standby | standby |
+| `listening` | 이름만, 클릭, 말하기 키 | 무관 | — | listening | listening | listening | listening | listening | listening |
+| `hearing` | 말 시작 | 무관 | — | hearing | hearing | hearing | hearing | hearing | hearing |
+| `speaking` | 소리 내기 시작 | 무관 | — | speaking | speaking | speaking | speaking | speaking | speaking |
+| `attend` | 말 끝, 다 말함, 버린 말 | 예 | — | thinking | thinking | thinking | thinking | thinking | thinking |
+| `attend` | 말 끝, 다 말함, 버린 말 | 아니오 | — | listening | listening | listening | listening | listening | listening |
+| `await` | 답을 기다리는 일이 생김 | 예 | — | — | — | thinking | — | — | — |
+| `await` | 답을 기다리는 일이 생김 | 아니오 | — | — | — | — | — | — | — |
+| `rest` | 말할 답이 없음 | 예 | — | — | — | — | — | — | — |
+| `rest` | 말할 답이 없음 | 아니오 | — | — | — | — | — | listening | — |
+| `heard_out` | 말이 아니었음, 마이크 끔 | 예 | — | — | — | — | thinking | — | — |
+| `heard_out` | 말이 아니었음, 마이크 끔 | 아니오 | — | — | — | — | listening | — | — |
+
+## 타입으로 옮기지 않은 상태 머신
+
+코드를 읽고 적었다. 이번에 바꾸거나 새로 재현하지 않았다.
+
+| 머신 | 상태 | 불변량 |
+|---|---|---|
+| 두뇌 입력(`Brain`) | 받아쓰기 `recording`, 빚진 말 `owed`, 화면에서 읽는 입력칸과 승인 창 | 키 입력은 `hands` 잠금 하나로 한 번에 하나. 열린 승인 창에는 Enter를 더 보내지 않는다 |
+| 예비 두뇌(`Spare`) | 번호 `turn`, `busy`, 모델 서버 프로세스, 쉬는 타이머 | 번호가 지난 답은 버린다 |
+| 음성 엔진(`converse`) | 마이크 `open`/`held`/`released`/`closed`, 장치 꺼짐, 안 들림, 듣는 중인 문장, 말할 줄 | 장치는 문장 중간에 여닫지 않는다. `closed`와 `released`의 소리는 쓰지 않는다 |
+| ACP 좌석(`Mind`) | 줄 `asks`, 번호 `last`/`running`/`stopped`, 남은 수 `left` | 멈춘 번호까지의 답은 말하지 않는다. 취소에 답이 없으면 닫는다 |
+| 일 넘기기(`Crew`) | 도착, 안 보냄, 모름(`doubts`, `looked`) | 모름이면 확인 전에는 다시 쓰지 않는다 |
 
 ## 승인
 
@@ -83,10 +135,24 @@ Rex와 Orca의 에이전트에게 넘기는 것은 승인이 필요 없다. 결�
 | M1, M12 | 기다리는 승인은 화면에 뜬다. 새 창도 카드, 상태, 에이전트, 마이크, 소리를 그대로 보인다 | S |
 | M2, M6 | 들은 말은 전달하거나, 못 한 이유를 알린다 | S |
 | M3, M4, M13 | 시작한 차례는 끝난다. 버린 문장은 조용히, 멈춘 엔진은 알리고 다시 켠다 | S |
-| M5 | 답을 기다리는 동안은 thinking이 보인다. | S |
+| M5 | 답을 기다리는 동안은 thinking이 보인다 | S |
 | M7, M8 | 넘긴 결과는 셋 중 하나로 말한다. 다룰 줄 아는 에이전트는 보이고 일을 받는다 | C |
 | M9, M10 | 멈춘 일과 기다리는 에이전트는 목소리, 자막, 로그로 알린다. 같은 실패는 10분에 한 번 | S |
 | M11 | 실행 사이에 남긴 파일이 깨져도 켜진다 | B |
+
+## 2026-12-30에 고친 것
+
+모두 `test/statemachine_test.py`의 `Races`가 순서를 고정해 재현한다. 영향 순서다.
+
+| 묶음 | 있었던 일 | 지키는 약속 |
+|---|---|---|
+| 승인이 엉뚱한 곳으로 | 다음 카드를 그리는 사이의 클릭이나 "승인"이 본 적 없는 호출을 승인. 빠른 두 번 클릭이 답을 두 번 입력 | 본 카드에만, 한 번만 |
+| 승인이 안 보임 | 답해진 질문의 카드가 남아 다른 승인을 모두 가림 | 열린 질문은 답할 때까지 지켜보고, 끝나면 지운다 |
+| 마이크 | 말하기 키와 음소거가 겹치면 음소거 뒤에 녹음 지시 | 끈 마이크는 꺼져 있다 |
+| 꺼짐과 켜짐 | 옛 엔진의 늦은 죽음이나 늦은 시작 실패가 새 실행을 버리거나 끔. 끄는 사이의 처리가 다시 깨움 | 옛 실행의 소식은 버린다 |
+| 상태 표시 | 답과 "다 말함"이 겹치면 기다릴 것 없이 thinking. 처리 오류가 standby를 깨움 | 기다릴 때만 thinking, 오류는 깨우지 않는다 |
+
+같은 것이 두 번 올 때: 같은 승인 요청은 하나로 합치고, 허가는 한 번만 쓰이고, 두 번째 클릭은 누르지 않는다. 같은 말을 두 번 들으면 두 번 전한다(두 번 말한 것과 구별하지 않는다).
 
 ## 버린 설계
 
@@ -98,7 +164,7 @@ Rex와 Orca의 에이전트에게 넘기는 것은 승인이 필요 없다. 결�
 | 봉인한 두뇌가 주인의 로그인을 빌려 쓰기 | 주인 계정에 연결된 것들이 따라온다 |
 | 창이 화면 밝기를 읽어 밝은 모양으로 바꾸기 | 주인이 원하지 않았다. Mac의 밝기 설정만 따른다 |
 
-답 경로의 모델은 `test/Reply.tla`.
+`bin/talk_state.swift`는 같은 머신의 Swift 모델이고 실행에는 쓰지 않는다. `Talk`의 전이를 고치면 함께 고친다(`CONTRIBUTING.md`). 답 경로의 모델은 `test/Reply.tla`.
 
 ## 알고 있는 빈틈
 

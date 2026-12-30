@@ -1,0 +1,226 @@
+{
+ "files": {
+  "voice": {
+   "url": "https://huggingface.co/jgkawell/jarvis/resolve/37f8763122312665f091d1fc760abaf1f79b02cc/en/en_GB/jarvis/high/jarvis-high.onnx",
+   "sha256": "9791877d9c099fabbf30be2825e011451c39b3431e21e81e866f5b6507e72993",
+   "size": 114199011,
+   "license": "MIT per model card (huggingface.co/jgkawell/jarvis); the voice imitates a film character",
+   "group": "setup",
+   "dest": "voices/jarvis-high.onnx"
+  },
+  "voice-config": {
+   "url": "https://huggingface.co/jgkawell/jarvis/resolve/37f8763122312665f091d1fc760abaf1f79b02cc/en/en_GB/jarvis/high/jarvis-high.onnx.json",
+   "sha256": "d0b8772d81c1da2fcdfd79e90bff027f46f040450e1deb89b43a9f6b1946c5a7",
+   "size": 7262,
+   "license": "MIT per model card (huggingface.co/jgkawell/jarvis); the voice imitates a film character",
+   "group": "setup",
+   "dest": "voices/jarvis-high.onnx.json"
+  },
+  "vad": {
+   "url": "https://raw.githubusercontent.com/snakers4/silero-vad/fba061dc5559f696e62171e9a0741782b0fdc23c/src/silero_vad/data/silero_vad.onnx",
+   "sha256": "597d30b3ec076608d059477bb14cfeffdf951bf5cae370d38f65d33bbfe82004",
+   "size": 2327524,
+   "license": "MIT, snakers4/silero-vad v6.0",
+   "group": "setup",
+   "dest": "silero_vad.onnx"
+  },
+  "speaker": {
+   "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+   "sha256": "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b",
+   "size": 28281165,
+   "license": "Apache-2.0, 3D-Speaker model released by k2-fsa/sherpa-onnx. A release asset has no commit in its URL: the sha256 is the pin",
+   "group": "setup",
+   "dest": "speaker.onnx"
+  },
+  "ne_50m_land.geojson": {
+   "url": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/f1890d9f152c896d250a77557a5751a93d494776/geojson/ne_50m_land.geojson",
+   "sha256": "e874b27a51d146452be360cafb3cc50c86001074a67d534113e6534682f9826b",
+   "size": 1636166,
+   "license": "public domain, Natural Earth v5.1.2",
+   "group": "earth"
+  },
+  "ne_10m_populated_places_simple.geojson": {
+   "url": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/f1890d9f152c896d250a77557a5751a93d494776/geojson/ne_10m_populated_places_simple.geojson",
+   "sha256": "fd3fa867a320cbd5c5b6bb5bc550afeec2939fb2cef688e508007282a55ac42f",
+   "size": 4932147,
+   "license": "public domain, Natural Earth v5.1.2",
+   "group": "earth"
+  },
+  "codex-acp": {
+   "url": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.18.0.tgz",
+   "sha256": "f48fb195c509ddff3e9f881470bb96398f9decf449a87cb02f92567110aceb13",
+   "size": 483396,
+   "license": "Apache-2.0, agentclientprotocol/codex-acp",
+   "group": "brain"
+  },
+  "codex": {
+   "url": "https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-package-aarch64-apple-darwin.tar.gz",
+   "sha256": "5f97f7d00c22de7823bfd2da5561a0f76c444749b7b0917fd6ffaa33831934b1",
+   "size": 177929905,
+   "license": "Apache-2.0, openai/codex official release; sha256 equals the digest GitHub publishes",
+   "group": "brain"
+  },
+  "grok": {
+   "url": "https://registry.npmjs.org/@xai-official/grok-darwin-arm64/-/grok-darwin-arm64-1.0.122.tgz",
+   "sha256": "be0ed80c504db62a0ea026c7541390fb5d25d0464907597973a88152ba7a03c3",
+   "size": 58626759,
+   "license": "xAI proprietary CLI (THIRD_PARTY_NOTICES.md inside)",
+   "group": "brain"
+  }
+ },
+ "models": {
+  "mlx-community/whisper-large-v3-turbo": {
+   "revision": "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
+   "group": "speech",
+   "license": "model card names none; upstream openai/whisper is MIT",
+   "files": [
+    {
+     "path": "config.json",
+     "url": "https://huggingface.co/mlx-community/whisper-large-v3-turbo/resolve/a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb/config.json",
+     "sha256": "b34fc29e4e11e0a25e812775dd67f4dd16fc2c8eb43d28ae25ff7d660ecb6379",
+     "size": 268
+    },
+    {
+     "path": "weights.safetensors",
+     "url": "https://huggingface.co/mlx-community/whisper-large-v3-turbo/resolve/a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb/weights.safetensors",
+     "sha256": "951ed3fc1203e6a62467abb2144a96ce7eafca8fa77e3704fdb8635ff3e7f8a6",
+     "size": 1613977612
+    }
+   ]
+  },
+  "mlx-community/whisper-large-v3-mlx": {
+   "revision": "49e6aa286ad60c14352c404340ded53710378a11",
+   "group": "speech",
+   "license": "MIT per model card",
+   "files": [
+    {
+     "path": "config.json",
+     "url": "https://huggingface.co/mlx-community/whisper-large-v3-mlx/resolve/49e6aa286ad60c14352c404340ded53710378a11/config.json",
+     "sha256": "34982ce6ae286095000f82ae9583b3431639e8b092bf60c961f203745e6500e3",
+     "size": 269
+    },
+    {
+     "path": "weights.npz",
+     "url": "https://huggingface.co/mlx-community/whisper-large-v3-mlx/resolve/49e6aa286ad60c14352c404340ded53710378a11/weights.npz",
+     "sha256": "05ff791ce3630fae47e7c51004e9666204d786246ec07cac6110af768099b40d",
+     "size": 3083520416
+    }
+   ]
+  },
+  "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit": {
+   "revision": "e7dd0585652209fa0d7783659aad4e8a324de11c",
+   "group": "speech",
+   "license": "Apache-2.0 per model card",
+   "files": [
+    {
+     "path": "config.json",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/config.json",
+     "sha256": "b14fba6bfd391968876248b843b095696b0188187a3d774a3bddc32544d15627",
+     "size": 5522
+    },
+    {
+     "path": "generation_config.json",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/generation_config.json",
+     "sha256": "f1b90b4513f3b34c62851049e2492d7b4c5940daf1276f89c82b8ef04127f3aa",
+     "size": 245
+    },
+    {
+     "path": "merges.txt",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/merges.txt",
+     "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+     "size": 1671839
+    },
+    {
+     "path": "model.safetensors",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/model.safetensors",
+     "sha256": "b965c581ccf6aa852a4124feeb7a8a111542ee7b213139368b4cc7ba7fd4728b",
+     "size": 2417320525
+    },
+    {
+     "path": "model.safetensors.index.json",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/model.safetensors.index.json",
+     "sha256": "9592a7c0ac3261a6211978416ef1796d3841225ac0ff0f9d6bfb5d1a6b49e5e9",
+     "size": 78070
+    },
+    {
+     "path": "preprocessor_config.json",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/preprocessor_config.json",
+     "sha256": "efdde1022ea9d76928bf7a9cd53139138f5ba2e466e837f08f6105ab1af1c119",
+     "size": 127
+    },
+    {
+     "path": "speech_tokenizer/config.json",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/speech_tokenizer/config.json",
+     "sha256": "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167",
+     "size": 2336
+    },
+    {
+     "path": "speech_tokenizer/configuration.json",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/speech_tokenizer/configuration.json",
+     "sha256": "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd",
+     "size": 76
+    },
+    {
+     "path": "speech_tokenizer/model.safetensors",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/speech_tokenizer/model.safetensors",
+     "sha256": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258",
+     "size": 682293092
+    },
+    {
+     "path": "speech_tokenizer/preprocessor_config.json",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/speech_tokenizer/preprocessor_config.json",
+     "sha256": "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb",
+     "size": 234
+    },
+    {
+     "path": "tokenizer_config.json",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/tokenizer_config.json",
+     "sha256": "dc3c31c3bdaedd5016382bb3cbe07323026775ad51f5a4fb564505992ae4a670",
+     "size": 7344
+    },
+    {
+     "path": "vocab.json",
+     "url": "https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit/resolve/e7dd0585652209fa0d7783659aad4e8a324de11c/vocab.json",
+     "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+     "size": 2776833
+    }
+   ]
+  },
+  "meta-models/Muse-Glimmer-1.5-30B-ExecuTorch": {
+   "revision": "e290bb1556dce9ffc4d90b19ee819ea3b5ad89f9",
+   "group": "spare",
+   "license": "Apache-2.0 per model card (see its USAGE_POLICY.md)",
+   "files": [
+    {
+     "path": "metal-int4-text/model.pte",
+     "url": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch/resolve/e290bb1556dce9ffc4d90b19ee819ea3b5ad89f9/metal-int4-text/model.pte",
+     "sha256": "43fa4068d0709a7c430ebed4ed8ee642a3778fc69f6767c6a038d0581ac37a6c",
+     "size": 16239454976
+    },
+    {
+     "path": "metal-int4-text/provenance/helion/m4/helion_8da4w_kernels.json",
+     "url": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch/resolve/e290bb1556dce9ffc4d90b19ee819ea3b5ad89f9/metal-int4-text/provenance/helion/m4/helion_8da4w_kernels.json",
+     "sha256": "59b65aaa41d6c7fd6ac55d108eaff1e807615cec824c79f42240e461bc976095",
+     "size": 7512628
+    },
+    {
+     "path": "metal-int4-text/provenance/helion/m5/helion_8da4w_kernels.json",
+     "url": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch/resolve/e290bb1556dce9ffc4d90b19ee819ea3b5ad89f9/metal-int4-text/provenance/helion/m5/helion_8da4w_kernels.json",
+     "sha256": "eb7961261899985d5f5e35b859e2699fa82071d66e433a42f49ec385128b7a2d",
+     "size": 5497528
+    },
+    {
+     "path": "metal-int4-text/provenance/provenance.json",
+     "url": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-ExecuTorch/resolve/e290bb1556dce9ffc4d90b19ee819ea3b5ad89f9/metal-int4-text/provenance/provenance.json",
+     "sha256": "c5e530b0c85c443f36c56b53d812ab38470afba7c1680096c926f4703bccbd60",
+     "size": 1396
+    }
+   ]
+  }
+ },
+ "python": {
+  "speech": "locks/speech.txt",
+  "voice": "locks/voice.txt",
+  "spare": "locks/spare.txt"
+ }
+}

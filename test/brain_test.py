@@ -1,10 +1,10 @@
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "bin"))
 import jarvis_seal
+import manifest
 
-NPM = '#!/bin/sh\necho "$@" >> "$HOME/npm.log"\nwhile [ "$1" != "--prefix" ]; do shift; done\nmkdir -p "$2/node_modules"\n'
 SIGNIN = '#!/bin/sh\n[ -e "$HOME/refuse" ] && exit 1\nprintf "{}" > "$NOBODY_HOME/auth.json"\n'
 
 
@@ -13,23 +13,36 @@ class Choosing(unittest.TestCase):
         self.home = tempfile.mkdtemp()
         self.bin = os.path.join(self.home, "tools")
         os.mkdir(self.bin)
-        for name, text in (("npm", NPM), ("node", "#!/bin/sh\n"), ("signin", SIGNIN)):
+        for name, text in (("node", "#!/bin/sh\n"), ("signin", SIGNIN)):
             path = os.path.join(self.bin, name)
             with open(path, "w") as f:
                 f.write(text)
             os.chmod(path, 0o755)
+        source = os.path.join(self.home, "package")
+        os.mkdir(source)
+        with open(source + "/x.js", "w") as f:
+            f.write("x")
+        self.archive = os.path.join(self.home, "a.tgz")
+        with tarfile.open(self.archive, "w:gz") as tar:
+            tar.add(source, "package")
+        self.pins = os.path.join(self.home, "manifest.json")
+        self.pin(manifest.digest(self.archive))
         self.brains = os.path.join(self.home, "brains.json")
         with open(self.brains, "w") as f:
-            json.dump({"nobody": {"company": "Nobody", "account": "Nobody", "size": "1MB", "packages": ["a@1", "b@2"], "signin": [self.bin + "/signin"], "seat": {
-                "company": "Nobody", "command": ["{node}", "{program}/x.js"], "program": "{program}", "login": "{login}/auth.json",
+            json.dump({"nobody": {"company": "Nobody", "account": "Nobody", "size": "1MB", "packages": [{"name": "a", "into": "a", "strip": 1}], "signin": [self.bin + "/signin"], "seat": {
+                "company": "Nobody", "command": ["{node}", "{program}/a/x.js"], "program": "{program}", "login": "{login}/auth.json",
                 "settings": "NOBODY_HOME", "hosts": ["example.com"]}}}, f)
         self.data = os.path.join(self.home, ".local/share/jarvis-tts")
+
+    def pin(self, sha256):
+        with open(self.pins, "w") as f:
+            json.dump({"files": {"a": {"url": "file://" + self.archive, "sha256": sha256}}}, f)
 
     def tearDown(self):
         shutil.rmtree(self.home)
 
     def brain(self, *given):
-        env = {"HOME": self.home, "PATH": self.bin + ":/usr/bin:/bin", "JARVIS_BRAINS": self.brains}
+        env = {"HOME": self.home, "PATH": self.bin + ":/usr/bin:/bin", "JARVIS_BRAINS": self.brains, "JARVIS_MANIFEST": self.pins}
         return subprocess.run(["/usr/bin/python3", os.path.join(ROOT, "bin", "brain"), *given], env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
 
     def seat(self):
@@ -42,19 +55,26 @@ class Choosing(unittest.TestCase):
         program, login = self.data + "/brains/nobody", self.data + "/logins/nobody"
         seat = self.seat()
         self.assertEqual((seat["program"], seat["login"]), (program, login + "/auth.json"))
-        self.assertEqual(seat["command"], [os.path.realpath(self.bin + "/node"), program + "/x.js"])
+        self.assertEqual(seat["command"], [os.path.realpath(self.bin + "/node"), program + "/a/x.js"])
         self.assertEqual(os.stat(login).st_mode & 0o777, 0o700)
         self.assertEqual(os.stat(login + "/auth.json").st_mode & 0o777, 0o600)
-        with open(self.home + "/npm.log") as f:
-            self.assertRegex(f.read(), r"--ignore-scripts.* a@1 b@2")
+        self.assertTrue(os.path.isfile(program + "/a/x.js"))
+        self.assertEqual(sorted(os.listdir(program)), ["a", "installed.json"])
         self.assertEqual(self.brain("--check").returncode, 0)
 
     def test_doing_it_again_neither_installs_nor_asks_to_sign_in(self):
         self.brain("nobody")
-        os.remove(self.home + "/npm.log")
+        os.remove(self.archive)
         open(self.home + "/refuse", "w").close()
         self.assertEqual(self.brain("nobody").returncode, 0)
-        self.assertFalse(os.path.exists(self.home + "/npm.log"))
+
+    def test_a_download_that_differs_from_the_manifest_is_not_unpacked(self):
+        self.pin("0" * 64)
+        done = self.brain("nobody")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("manifest.json", done.stderr)
+        self.assertFalse(os.path.exists(self.data + "/brains/nobody/a"))
+        self.assertFalse(os.path.exists(self.data + "/brain.json"))
 
     def test_without_a_sign_in_the_brain_is_not_chosen(self):
         open(self.home + "/refuse", "w").close()
@@ -121,7 +141,45 @@ class Shipped(unittest.TestCase):
                 self.assertNotIn("{node}", text)
                 self.assertTrue(jarvis_seal.Seat.read(json.loads(text)).hosts)
                 self.assertTrue(brain["seat"]["proof"]["shows"], "a shipped brain proves that its connectors are off")
-                self.assertTrue(all("@" in p[1:] for p in brain["packages"]), "versions are pinned")
+                for package in brain["packages"]:
+                    self.assertEqual(manifest.read()["files"][package["name"]]["group"], "brain")
+
+
+class Downloads(unittest.TestCase):
+    def test_every_download_names_a_fixed_version_and_its_sha256(self):
+        pins = manifest.read()
+        entries = list(pins["files"].values()) + [dict(f, license=m["license"]) for m in pins["models"].values() for f in m["files"]]
+        for entry in entries:
+            with self.subTest(entry["url"]):
+                self.assertRegex(entry["url"], r"^https://")
+                self.assertRegex(entry["sha256"], r"^[0-9a-f]{64}$")
+                self.assertGreater(entry["size"], 0)
+                self.assertTrue(entry["license"])
+                self.assertNotRegex(entry["url"], r"/(main|master|latest)/")
+                self.assertRegex(entry["url"], r"[0-9a-f]{40}|[-/]v?\d+\.\d+\.\d+|/releases/download/")
+        for name, model in pins["models"].items():
+            self.assertRegex(model["revision"], r"^[0-9a-f]{40}$")
+            self.assertTrue(all("/%s/resolve/%s/" % (name, model["revision"]) in f["url"] for f in model["files"]))
+        for path in pins["python"].values():
+            with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+                self.assertIn("--hash=sha256:", f.read())
+
+    def test_no_download_is_written_outside_the_manifest(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "bin"))) + ["../brains.json"]:
+            path = os.path.join(ROOT, "bin", name)
+            if os.path.isfile(path):
+                with open(path, encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
+                with self.subTest(name):
+                    self.assertEqual(re.findall(r"https?://(?!127\.0\.0\.1|localhost|%s|www\.apple\.com/DTDs)[^\s\"']+", text), [], "put the download in manifest.json")
+                    self.assertNotRegex(text, r"npm (install|ci)|\bnpx |uv pip install(?!.*--require-hashes)")
+
+    def test_every_model_the_code_names_is_in_the_manifest(self):
+        for name in ("converse", "voice", "jarvis_spare.py"):
+            with open(os.path.join(ROOT, "bin", name), encoding="utf-8") as f:
+                for repo in re.findall(r"(?:mlx-community|meta-models)(?:/|--)([A-Za-z0-9._-]+)", f.read()):
+                    with self.subTest(repo):
+                        self.assertTrue(any(k.endswith("/" + repo) for k in manifest.read()["models"]))
 
 
 if __name__ == "__main__":

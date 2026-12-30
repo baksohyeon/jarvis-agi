@@ -8,7 +8,7 @@ func stop(_ why: String) -> Never {
     exit(1)
 }
 
-state.mode = scene["mode"] as? String ?? "standby"
+state.mode = Mode(rawValue: scene["mode"] as? String ?? "standby")!
 state.level = Float(scene["level"] as? Double ?? 0)
 state.text = scene["text"] as? String ?? ""
 state.ko = scene["ko"] as? String ?? ""

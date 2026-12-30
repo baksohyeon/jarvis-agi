@@ -6,13 +6,14 @@ warnings.filterwarnings("ignore")
 import numpy as np
 import onnxruntime
 import jarvis_talk
+import manifest
 
 HOME = os.path.expanduser("~/.local/share/jarvis-tts")
 DAY = HOME + "/voice-day"
 FORGET_SECONDS = 2 * 86400
 HERE = os.path.dirname(os.path.realpath(__file__))
-NAME_MODEL = "mlx-community/whisper-large-v3-turbo"
-WHISPER = "mlx-community/whisper-large-v3-mlx"
+NAME_MODEL = manifest.snapshot("mlx-community/whisper-large-v3-turbo")
+WHISPER = manifest.snapshot("mlx-community/whisper-large-v3-mlx")
 FRAME = 512
 START, START_BARGE = 4, 7
 SURE, SURE_BARGE = .5, .7
@@ -481,8 +482,7 @@ class Conversation:
 
     def listener(self):
         import mlx_whisper
-        from huggingface_hub import try_to_load_from_cache as cached
-        model = WHISPER if os.environ.get("JARVIS_WHISPER") != "turbo" and any(isinstance(cached(WHISPER, f), str) for f in ("weights.npz", "weights.safetensors")) else NAME_MODEL
+        model = WHISPER if os.environ.get("JARVIS_WHISPER") != "turbo" and os.path.isfile(os.path.join(WHISPER, "weights.npz")) else NAME_MODEL
         print("whisper", model, file=sys.stderr, flush=True)
         def transcribe(sound, **more):
             return mlx_whisper.transcribe(sound, path_or_hf_repo=model, condition_on_previous_text=False, temperature=0, **more)

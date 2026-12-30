@@ -245,8 +245,10 @@ struct Body {
     }
 }
 
+enum Mode: String { case unset = "", off, waking, standby, listening, hearing, thinking, speaking, deaf }
+
 final class State: ObservableObject {
-    @Published var mode = ""
+    @Published var mode = Mode.unset
     @Published var bright = false
     @Published var text = ""
     @Published var card = ""
@@ -258,7 +260,7 @@ final class State: ObservableObject {
     @Published var micMuted = false
     @Published var ptt = false
     var holding = false
-    var unheard: Bool { micMuted || mode == "deaf" }
+    var unheard: Bool { micMuted || mode == .deaf }
     @Published var barUp = false
     @Published var barHidden = UserDefaults.standard.bool(forKey: BAR_HIDDEN)
     @Published var typing = false
@@ -350,15 +352,15 @@ final class Renderer: NSObject, MTKViewDelegate {
         view.preferredFramesPerSecond = resting && !state.hover ? 30 : 60
     }
 
-    var resting: Bool { ["standby", "off", "deaf", ""].contains(state.mode) }
+    var resting: Bool { [.standby, .off, .deaf, .unset].contains(state.mode) }
     func step(_ now: Date) {
         let dt = Float(min(0.1, now.timeIntervalSince(last)))
         last = now
         let mode = state.mode
         func ease(_ v: inout Float, _ to: Float, _ rate: Float) { v += (to - v) * (1 - exp(-rate * dt)) }
         ease(&awake, resting ? 0 : 1, 4); ease(&shown, state.level, state.level > shown ? 22 : 8)
-        ease(&think, mode == "thinking" || mode == "waking" ? 1 : 0, 4); ease(&hover, state.hover ? 1 : 0, 10); ease(&seen, mode.isEmpty ? 0 : 1, 5)
-        let want: SIMD3<Float> = mode == "hearing" ? .init(0.55, 0.95, 1) : mode == "thinking" ? .init(0.3, 0.62, 1) : mode == "off" ? .init(0.10, 0.14, 0.17) : .init(0.2, 0.8, 1)
+        ease(&think, mode == .thinking || mode == .waking ? 1 : 0, 4); ease(&hover, state.hover ? 1 : 0, 10); ease(&seen, mode == .unset ? 0 : 1, 5)
+        let want: SIMD3<Float> = mode == .hearing ? .init(0.55, 0.95, 1) : mode == .thinking ? .init(0.3, 0.62, 1) : mode == .off ? .init(0.10, 0.14, 0.17) : .init(0.2, 0.8, 1)
         color += (want - color) * (1 - exp(-5 * dt))
         live(dt, now)
         let since = Float(now.timeIntervalSince(state.flareAt))
@@ -367,8 +369,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         spin += dt * (0.22 + 0.35 * awake + 1.5 * think + 1.6 * shown + 4 * flare)
         inner += dt * (0.12 + 0.18 * awake + 0.7 * think + 0.5 * shown)
         breath += dt * 2.6
-        calm += ((mode == "standby" ? 1 : 0) - calm) * (1 - exp(-3 * dt))
-        dark += ((mode == "off" || mode == "deaf" ? 1 : 0) - dark) * (1 - exp(-4 * dt))
+        calm += ((mode == .standby ? 1 : 0) - calm) * (1 - exp(-3 * dt))
+        dark += ((mode == .off || mode == .deaf ? 1 : 0) - dark) * (1 - exp(-4 * dt))
     }
 
     func paint(_ pass: MTLRenderPassDescriptor, _ buffer: MTLCommandBuffer, _ size: CGSize, _ scale: Float, _ now: Date) {
@@ -697,15 +699,15 @@ struct Words: View {
     }
     var doing: (String, String) {
         if !s.approve.isEmpty { return ("checkmark.shield", "승인 대기") }
-        if s.micMuted && ["standby", "listening", "deaf"].contains(s.mode) { return ("mic.slash", "마이크 꺼짐") }
-        if s.ptt && ["standby", "listening"].contains(s.mode) { return ("hand.tap", "눌러서 말하기") }
+        if s.micMuted && [.standby, .listening, .deaf].contains(s.mode) { return ("mic.slash", "마이크 꺼짐") }
+        if s.ptt && [.standby, .listening].contains(s.mode) { return ("hand.tap", "눌러서 말하기") }
         switch s.mode {
-        case "hearing", "listening": return ("waveform", "듣는 중")
-        case "thinking": return ("ellipsis", "생각 중")
-        case "speaking": return ("speaker.wave.3", "말하는 중")
-        case "waking": return ("sunrise", "깨는 중")
-        case "off": return ("powersleep", "잠듦")
-        case "deaf": return ("ear.trianglebadge.exclamationmark", "안 들림")
+        case .hearing, .listening: return ("waveform", "듣는 중")
+        case .thinking: return ("ellipsis", "생각 중")
+        case .speaking: return ("speaker.wave.3", "말하는 중")
+        case .waking: return ("sunrise", "깨는 중")
+        case .off: return ("powersleep", "잠듦")
+        case .deaf: return ("ear.trianglebadge.exclamationmark", "안 들림")
         default: return ("moon.zzz", "대기 중")
         }
     }
@@ -715,16 +717,16 @@ struct Words: View {
             tab("clock.arrow.circlepath", "대화", "지난 대화 보기") { history() }
             VStack(spacing: 4) {
                 Image(systemName: doing.0).font(.system(size: Look.large, weight: .semibold)).frame(height: 22)
-                    .contentTransition(.symbolEffect(.replace)).symbolEffect(.variableColor.iterative, isActive: !still && ["hearing", "listening", "thinking", "speaking"].contains(s.mode))
+                    .contentTransition(.symbolEffect(.replace)).symbolEffect(.variableColor.iterative, isActive: !still && [.hearing, .listening, .thinking, .speaking].contains(s.mode))
                 Text(doing.1).font(.system(size: Look.name, weight: .medium)).contentTransition(.opacity)
             }
             .animation(.easeOut(duration: 0.2), value: doing.1).frame(width: Look.statusWide, height: Look.keyTall).background(Capsule().fill(veil)).modifier(Pane(radius: Look.statusCorner)).accessibilityElement(children: .combine)
             tab(s.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", "소리", s.muted ? "소리 켜기" : "소리 끄기") { s.muted.toggle(); say("mute") }
-            tab(s.micMuted || s.mode == "off" ? "mic.slash.fill" : "mic.fill", "마이크", s.mode == "off" ? "깨우기" : s.micMuted ? "마이크 켜기" : s.ptt ? "누르고 있는 동안 말하기" : "마이크 끄기") {
-                if s.mode == "off" || s.micMuted || !s.ptt { say("mic") }
+            tab(s.micMuted || s.mode == .off ? "mic.slash.fill" : "mic.fill", "마이크", s.mode == .off ? "깨우기" : s.micMuted ? "마이크 켜기" : s.ptt ? "누르고 있는 동안 말하기" : "마이크 끄기") {
+                if s.mode == .off || s.micMuted || !s.ptt { say("mic") }
             }
             .simultaneousGesture(DragGesture(minimumDistance: 0)
-                .onChanged { _ in if s.ptt && !s.micMuted && s.mode != "off" { hold(true) } }
+                .onChanged { _ in if s.ptt && !s.micMuted && s.mode != .off { hold(true) } }
                 .onEnded { _ in hold(false) })
         }
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { s.barRect = $0 }
@@ -798,7 +800,7 @@ struct Words: View {
             Color.clear.frame(height: top + bottom)
             VStack { if !s.tight { side }; Spacer(minLength: 0) }.frame(height: s.room).padding(.bottom, HEIGHT / 2 - bottom - s.room)
         }
-        .overlay { if !s.mode.isEmpty && !s.barHidden { bar } }
+        .overlay { if s.mode != .unset && !s.barHidden { bar } }
         .animation(move, value: s.card).animation(move, value: s.approve).animation(move, value: s.text.isEmpty).animation(move, value: s.typing)
     }
 }
@@ -821,7 +823,7 @@ final class Grip: NSView {
     }
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
-        for (title, word) in [(state.muted ? "소리 켜기" : "소리 끄기", "mute"), (state.mode == "off" ? "깨우기" : state.micMuted ? "마이크 켜기" : "마이크 끄기", "mic"), ("음성 감지로 듣기", "voice"), ("눌러서 말하기 (⌃⌥T)", "ptt"), ("글로 말하기", "write"), ("지난 대화 보기", "log"), (state.barHidden ? "단추 막대 보이기" : "단추 막대 숨기기", "bar"), ("바탕화면 켜기/끄기", "home"), ("생각 말하기 켜기/끄기", "thoughts"), ("-", ""), ("자비스 종료", "quit")] {
+        for (title, word) in [(state.muted ? "소리 켜기" : "소리 끄기", "mute"), (state.mode == .off ? "깨우기" : state.micMuted ? "마이크 켜기" : "마이크 끄기", "mic"), ("음성 감지로 듣기", "voice"), ("눌러서 말하기 (⌃⌥T)", "ptt"), ("글로 말하기", "write"), ("지난 대화 보기", "log"), (state.barHidden ? "단추 막대 보이기" : "단추 막대 숨기기", "bar"), ("바탕화면 켜기/끄기", "home"), ("생각 말하기 켜기/끄기", "thoughts"), ("-", ""), ("자비스 종료", "quit")] {
             let item = title == "-" ? NSMenuItem.separator() : NSMenuItem(title: title, action: #selector(choose), keyEquivalent: "")
             item.representedObject = word; item.target = self; menu.addItem(item)
             if word == (state.ptt ? "ptt" : "voice") { item.state = .on }
@@ -1007,15 +1009,15 @@ func hold(_ down: Bool) {
 func touched() {
     if writing.isVisible { writing.away(); return }
     switch state.mode {
-    case "off", "deaf": writing.open()
-    case "standby": say("click"); writing.open()
+    case .off, .deaf: writing.open()
+    case .standby: say("click"); writing.open()
     default: say("click")
     }
 }
 
 func center() -> NSPoint { .init(x: window.frame.midX, y: window.frame.midY) }
 func overSphere(_ p: NSPoint) -> Bool {
-    !state.mode.isEmpty && hypot(p.x - center().x, p.y - center().y) < (["standby", "off", "deaf"].contains(state.mode) ? 100 : 140)
+    state.mode != .unset && hypot(p.x - center().x, p.y - center().y) < ([.standby, .off, .deaf].contains(state.mode) ? 100 : 140)
 }
 func overCard(_ p: NSPoint) -> Bool {
     !state.card.isEmpty && state.approve.isEmpty && inside(state.cardRect, p)
@@ -1023,7 +1025,7 @@ func overCard(_ p: NSPoint) -> Bool {
 // Only a subtitle too long to show at once takes the pointer, for the wheel.
 func overText(_ p: NSPoint) -> Bool { !state.text.isEmpty && state.approve.isEmpty && state.saidFull > state.said + 1 && inside(state.textRect, p) }
 func overQuestion(_ p: NSPoint) -> Bool { !state.approve.isEmpty && inside(state.askRect, p) }
-func overBar(_ p: NSPoint) -> Bool { !state.mode.isEmpty && !state.barHidden && inside(state.barRect, p) }
+func overBar(_ p: NSPoint) -> Bool { state.mode != .unset && !state.barHidden && inside(state.barRect, p) }
 func inside(_ r: CGRect, _ p: NSPoint) -> Bool { r.contains(.init(x: p.x - window.frame.minX, y: window.frame.maxY - p.y)) }
 func away(_ r: NSRect) -> Double { hypot(center().x - min(max(center().x, r.minX), r.maxX), center().y - min(max(center().y, r.minY), r.maxY)) }
 func moveTo(_ p: NSPoint) { window.setFrameOrigin(.init(x: p.x - WIDTH / 2, y: p.y - HEIGHT / 2)); settle() }
@@ -1047,7 +1049,7 @@ func shine(_ light: Double) {
     state.bright = bright; writing.dress()
 }
 func glance() {
-    guard !state.mode.isEmpty else { return }
+    guard state.mode != .unset else { return }
     shine(NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? 1 : 0)
 }
 func putAway(_ stamp: Date, after seconds: Double) {
@@ -1142,9 +1144,9 @@ DispatchQueue.global().async {
             }
             if let v = e["level"] as? Double { state.level = Float(max(0, min(1, v))) }
             if let quiet = e["muted"] as? Bool { state.muted = quiet }
-            if let m = e["mode"] as? String, m != state.mode {
+            if let m = (e["mode"] as? String).flatMap(Mode.init(rawValue:)), m != state.mode {
                 state.mode = m
-                if m == "hearing", writing.isVisible, writing.field.stringValue.isEmpty, writing.picture == nil { writing.away() }
+                if m == .hearing, writing.isVisible, writing.field.stringValue.isEmpty, writing.picture == nil { writing.away() }
             }
             if let t = e["text"] as? String {
                 state.who = e["who"] as? String ?? "jarvis"

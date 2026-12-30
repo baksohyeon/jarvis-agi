@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-import json, os, shutil, subprocess, sys
+import json, os, shutil, subprocess, sys, tempfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import jarvis_seal
+import manifest
 
 DATA = os.path.expanduser("~/.local/share/jarvis-tts")
 SEAT = os.path.join(DATA, "brain.json")
 BAN = os.path.join(DATA, "brain.stopped")
+MANIFEST = os.environ.get("JARVIS_MANIFEST") or manifest.PATH
 BRAINS = os.environ.get("JARVIS_BRAINS") or os.path.join(os.path.dirname(HERE), "brains.json")
 USAGE = "사용법: brain 이름 [--share-notes] | brain --check | brain --reset\n  고를 수 있는 두뇌: %s\n  --share-notes는 메모와 다음 회의와 남은 심부름 전부를 두뇌의 회사로 보냅니다. 적지 않으면 그 두뇌가 남긴 심부름의 제목만 다시 읽습니다.\n  --reset은 처음의 두뇌로 돌아갑니다. 로그인은 남겨 둡니다."
 
@@ -30,7 +32,7 @@ def filled(value, words):
 
 def node():
     found = shutil.which("node")
-    if not found or not shutil.which("npm"):
+    if not found:
         die("먼저 설치하세요: brew install node")
     path = os.path.realpath(found)
     if path.split("/")[1] == "Users" and "JARVIS_BRAINS" not in os.environ:
@@ -38,8 +40,18 @@ def node():
     return path
 
 
+def fetch(entry, path):
+    if subprocess.run(["curl", "-fL", "--retry", "3", "--proto-redir", "=https", "--progress-bar", "-o", path, entry["url"]]).returncode:
+        die("두뇌 프로그램을 내려받지 못했습니다. 인터넷을 확인하고 다시 실행하세요")
+    if manifest.digest(path) != entry["sha256"]:
+        os.remove(path)
+        die("내려받은 파일이 manifest.json과 다릅니다: %s" % entry["url"])
+
+
 def install(brain, program):
-    stamp, wanted = os.path.join(program, "installed.json"), json.dumps(brain["packages"])
+    files = manifest.read(MANIFEST)["files"]
+    wanted = json.dumps([dict(p, sha256=files[p["name"]]["sha256"]) for p in brain["packages"]])
+    stamp = os.path.join(program, "installed.json")
     try:
         with open(stamp, encoding="utf-8") as f:
             if f.read() == wanted:
@@ -48,10 +60,19 @@ def install(brain, program):
         pass
     print("두뇌 프로그램을 설치합니다 (설치 후 약 %s)" % brain["size"], flush=True)
     os.makedirs(program, exist_ok=True)
-    if subprocess.run(["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-online", "--prefix", program, *brain["packages"]]).returncode:
-        die("두뇌 프로그램을 설치하지 못했습니다. 인터넷을 확인하고 다시 실행하세요")
+    with tempfile.TemporaryDirectory(dir=program) as fresh:
+        got = [os.path.join(fresh, p["name"]) for p in brain["packages"]]
+        for package, path in zip(brain["packages"], got):
+            fetch(files[package["name"]], path)
+        for package, path in zip(brain["packages"], got):
+            into = os.path.join(program, package["into"])
+            shutil.rmtree(into, ignore_errors=True)
+            os.makedirs(into)
+            if subprocess.run(["/usr/bin/tar", "-xzf", path, "-C", into, "--strip-components", str(package["strip"])]).returncode:
+                die("두뇌 프로그램을 풀지 못했습니다. 다시 실행하세요")
     if brain.get("unpack") and subprocess.run(brain["unpack"]).returncode:
         die("두뇌 프로그램을 풀지 못했습니다. 다시 실행하세요")
+    shutil.rmtree(os.path.join(program, "node_modules"), ignore_errors=True)
     with open(stamp, "w", encoding="utf-8") as f:
         f.write(wanted)
 

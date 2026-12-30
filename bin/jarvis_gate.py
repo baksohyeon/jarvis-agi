@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import errno, hashlib, json, os, re, shlex, socket, subprocess, sys, tempfile, threading, time
+from typing import Callable, NamedTuple
 
 SOCKET = os.environ.get("JARVIS_GATE") or os.path.expanduser("~/.local/share/jarvis-tts/gate.sock")
 LICENCE_SECONDS, REQUEST_SECONDS, ANSWER_SECONDS, HELD_MOST, REBIND_SECONDS = 300, 1800, 5, 3, 2
@@ -143,43 +144,72 @@ def describe(tool, given):
     return "\n".join(x for x in ("Bash", "승인할 부분: " + part if part.strip() != given["command"].strip() else "", given["command"], json.dumps(extra, ensure_ascii=False) if extra else "", given.get("description", "")) if x)
 
 
+class Asked(NamedTuple):
+    number: int
+    text: str
+    at: float
+
+
+class OwnHeld(NamedTuple):
+    number: int
+    text: str
+    at: float
+    run: Callable
+
+
+class Licensed(NamedTuple):
+    until: float
+
+
 class Gate:
     def __init__(self, on_change=lambda: None, now=time.time):
         self.on_change, self.now, self.lock, self.server = on_change, now, threading.Lock(), None
-        self.waiting, self.licences, self.count = {}, {}, 0
-        self.held, self.outcomes = {}, {}
+        self.calls, self.count, self.outcomes = {}, 0, {}
         self.owning, self.closed, self.bound = threading.Lock(), None, None
+
+    @property
+    def waiting(self):
+        return {which: call for which, call in self.calls.items() if not isinstance(call, Licensed)}
+
+    @property
+    def licences(self):
+        return {which: call for which, call in self.calls.items() if isinstance(call, Licensed)}
+
+    def expire(self, now):
+        self.calls = {which: call for which, call in self.calls.items() if isinstance(call, Licensed) or now - call.at < REQUEST_SECONDS}
 
     def hold(self, tool, given, run):
         with self.lock:
             now, which = self.now(), key(tool, given)
-            self.waiting = {k: r for k, r in self.waiting.items() if now - r[2] < REQUEST_SECONDS}
+            self.expire(now)
             if which not in self.waiting:
-                if sum(k in self.held for k in self.waiting) >= HELD_MOST:
+                if sum(isinstance(call, OwnHeld) for call in self.calls.values()) >= HELD_MOST:
                     return 0
                 self.count += 1
-                self.waiting[which], self.held[which] = (self.count, describe(tool, given), now), run
-            number = self.waiting[which][0]
+                self.calls[which] = OwnHeld(self.count, describe(tool, given), now, run)
+            number = self.calls[which].number
         self.on_change()
         return number
 
     def request(self, tool, given):
         with self.lock:
             now, which = self.now(), key(tool, given)
-            self.waiting = {k: r for k, r in self.waiting.items() if now - r[2] < REQUEST_SECONDS}
-            if self.licences.pop(which, 0) > now:
-                return {"allow": True}
-            new = which not in self.waiting
-            if new:
+            self.expire(now)
+            call = self.calls.get(which)
+            if isinstance(call, Licensed):
+                del self.calls[which]
+                if call.until > now:
+                    return {"allow": True}
+                call = None
+            if call is None:
                 self.count += 1
-                self.waiting[which] = (self.count, describe(tool, given), now)
-            number = self.waiting[which][0]
+                call = self.calls[which] = Asked(self.count, describe(tool, given), now)
         self.on_change()
-        return {"allow": False, "number": number}
+        return {"allow": False, "number": call.number}
 
     def card(self):
-        requests = sorted(self.waiting.values())
-        return "자비스\n\n" + "\n\n".join("요청 %d · %s" % r[:2] for r in requests) if requests else ""
+        requests = sorted((call.number, call.text) for call in self.waiting.values())
+        return "자비스\n\n" + "\n\n".join("요청 %d · %s" % r for r in requests) if requests else ""
 
     def text(self):
         with self.lock:
@@ -189,14 +219,14 @@ class Gate:
         with self.lock:
             if not shown or shown != self.card():
                 return []
-            chosen = sorted(self.waiting, key=lambda k: self.waiting[k][0])[:None if every else 1]
-            numbers = [self.waiting.pop(which)[0] for which in chosen]
-            ours = [(number, self.held.pop(which)) for which, number in zip(chosen, numbers) if which in self.held]
-            if yes:
-                self.licences.update({which: self.now() + LICENCE_SECONDS for which, number in zip(chosen, numbers) if number not in dict(ours)})
-        self.outcomes.update({number: run() if yes else None for number, run in ours})
+            chosen = sorted(self.waiting.items(), key=lambda item: item[1].number)[:None if every else 1]
+            for which, call in chosen:
+                del self.calls[which]
+                if yes and isinstance(call, Asked):
+                    self.calls[which] = Licensed(self.now() + LICENCE_SECONDS)
+        self.outcomes.update({call.number: call.run() if yes else None for _, call in chosen if isinstance(call, OwnHeld)})
         self.on_change()
-        return numbers
+        return [call.number for _, call in chosen]
 
     def open(self):
         with self.owning:

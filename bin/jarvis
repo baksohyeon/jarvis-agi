@@ -295,6 +295,7 @@ class Monitor(threading.Thread):
             new = dict(jarvis_world.orca(), **agents())
             if new.get(brain := self.talk.brain.block, ("", "", ""))[1] != "blocked":
                 new.pop(brain, None)
+            new.update(getattr(self.talk.brain, "helpers", dict)())
             if jarvis_world.blind():
                 self.warn("Orca를 읽지 못해 에이전트 알림이 멈췄습니다")
             if self.screen:

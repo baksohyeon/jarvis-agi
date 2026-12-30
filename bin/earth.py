@@ -2,15 +2,19 @@
 "exec" "/bin/sh" "-c" 'exec "$HOME/.local/share/jarvis-tts/bin/python" "$0" "$@"' "$0" "$@"
 import json, math, os, subprocess, sys
 import numpy as np
-SOURCE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/"
+sys.dont_write_bytecode = True
+import manifest
 STEP = .1
 
 
 def get(name):
     path = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "map", name)
-    if not os.path.exists(path):
+    entry = manifest.read()["files"][name]
+    if not os.path.exists(path) or manifest.digest(path) != entry["sha256"]:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "600", "-o", path + ".part", SOURCE + name], check=True)
+        subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "600", "-o", path + ".part", entry["url"]], check=True)
+        if manifest.digest(path + ".part") != entry["sha256"]:
+            sys.exit("%s: the download does not match manifest.json" % name)
         os.rename(path + ".part", path)
     with open(path, encoding="utf-8") as f:
         return json.load(f)["features"]

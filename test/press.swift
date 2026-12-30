@@ -24,7 +24,7 @@ app.finishLaunching()
 let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
 window.setFrameOrigin(.init(x: -30000, y: -30000))
 window.ignoresMouseEvents = false
-state.mode = "standby"
+state.mode = .standby
 window.orderFrontRegardless()
 pump(0.6)
 let (x, y) = key(0)

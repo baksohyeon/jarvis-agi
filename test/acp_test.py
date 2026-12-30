@@ -418,7 +418,7 @@ class InTheConversation(unittest.TestCase):
         seat = lambda *given, **more: acp.Mind(*given, **more, room=lambda: OpenRoom(self.folder.name), log=os.devnull, ban=self.ban, tools=lambda on_timer: (send,))
         t = jarvis_talk.Talk(self.wrong.append, mind=seat)
         self.mind.close()
-        self.mind, t.knows_owner, t._mode = t.brain, True, "listening"
+        self.mind, t.knows_owner, t.mode = t.brain, True, "listening"
         t.light.show = lambda **what: None
         t.order = lambda **what: self.said.append(what["say"]) or True if "say" in what else True
         t.fill = t.hint = t.carry_on = lambda now: None

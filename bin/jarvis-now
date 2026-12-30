@@ -4,12 +4,12 @@ store=${JARVIS_ERRANDS:-$HOME/.local/share/jarvis-tts/beads}
 battery=$(pmset -g batt | sed -n 's/.*[^0-9]\([0-9]*%\); \([a-zA-Z ]*\);.*/\1 \2/p' | head -1)
 disk=$(df -H / | awk 'NR == 2 { print $4 "B" }')
 # Every open errand by name, from Jarvis's own beads store. A failure is said out loud, never read as "none".
-errands=$(BEADS_DIR="$store/.beads" BD_DISABLE_METRICS=1 bd list --json --limit 0 2>/dev/null | HOOK="$input" python3 -I -c '
+errands=$(env -u BEADS_DIR BD_DISABLE_METRICS=1 bd -C "$store" list --json --limit 0 2>/dev/null | HOOK="$input" python3 -I -c '
 import json, os, sys
 try:
     rows = json.load(sys.stdin)
 except ValueError:
-    print("UNREADABLE (run bin/setup)")
+    print("UNREADABLE (bd failed)")
 else:
     if rows:
         full = f"{len(rows)} (bd show ID for details): " + "; ".join(r["id"] + " " + r["title"][:40] for r in rows)
