@@ -158,7 +158,8 @@ class Room:
         os.makedirs(SEATS, mode=0o700, exist_ok=True)
         self.seat, self.process, self.claim = seat, None, claim(seat.login)
         self.path = os.path.realpath(tempfile.mkdtemp(dir=SEATS))
-        self.held = os.fdopen(os.open(self.path + ".held", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_EXLOCK, 0o600), "w")
+        self.held = os.fdopen(os.open(self.path + ".new", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_EXLOCK, 0o600), "w")
+        os.rename(self.path + ".new", self.path + ".held")
         self.work = os.path.join(self.path, "work")
         for name in ("work", "settings", "tmp"):
             os.mkdir(os.path.join(self.path, name))

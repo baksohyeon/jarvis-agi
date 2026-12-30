@@ -2,11 +2,12 @@ import json, os, socket, subprocess, sys, threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
-import jarvis_rex
+import jarvis_crew, jarvis_orca, jarvis_rex
 
 APPS = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", "/System/Library/CoreServices", os.path.expanduser("~/Applications"))
 CALLS_IN_A_TURN, LINE_MOST, TIMER_MOST = 12, 100_000, 24 * 60
 NAME = "jarvis"
+CREW = jarvis_crew.Crew((jarvis_rex.Rex(), jarvis_orca.Orca()))
 KINDS: dict[str, tuple[type, ...]] = {"string": (str,), "number": (int, float), "integer": (int,)}
 
 
@@ -119,7 +120,7 @@ class Desk:
 def carry_out(tool, given):
     try:
         return tool.run(**given)
-    except (Refused, jarvis_rex.Refused) as e:
+    except (Refused, jarvis_crew.Refused) as e:
         return "Not done: %s" % e
     except Exception as e:
         print("desk: %s %r" % (tool.name, e), file=sys.stderr, flush=True)
@@ -156,14 +157,12 @@ def tools(on_timer):
     return (
         Tool("timer", "Start a countdown. Jarvis tells the boss when it ends.", {"minutes": "number", "what": "string"}, timer, asks=False),
         Tool("open_app", "Open an app on the boss's Mac by its name.", {"name": "string"}, open_app, asks=False),
-        Tool("rex_list", "Find local Rex agents with their state and block IDs. Use an empty session for all sessions.",
-             {"session": "string"}, jarvis_rex.list_agents, asks=False),
-        Tool("rex_start", "Ask a new interactive Rex agent to do a task. Pass agent_name as codex, claude, grok, or cursor"
-             " (empty means codex). Empty session uses the default. Empty directory uses the local workspace.",
-             {"agent_name": "string", "session": "string", "directory": "string", "task": "string"}, jarvis_rex.start, asks=False),
-        Tool("rex_send", "Send a task to an existing Rex agent with an empty input field. Use its exact block ID from rex_list."
-             " An empty session searches all sessions. A busy agent or an approval prompt cannot accept a task.",
-             {"session": "string", "block": "string", "task": "string"}, jarvis_rex.send, asks=False),
-        Tool("rex_read", "Read the recent output of an existing Rex agent using its block ID. An empty session searches all sessions.",
-             {"session": "string", "block": "string"}, jarvis_rex.read, asks=False),
+        Tool("agent_list", "Find the coding agents running in Rex and Orca on this Mac, with their address, kind, state and title."
+             " Leave where empty for both, or pass rex or orca.", {"where": "string"}, CREW.list, asks=False),
+        Tool("agent_start", "Start a new agent on a task. kind is codex, claude, grok, cursor, muse, agy or openclaude (which runs DeepSeek here); empty means codex."
+             " where is rex or orca; empty uses the one that is running. directory is the project folder; empty uses the usual one.",
+             {"kind": "string", "where": "string", "directory": "string", "task": "string"}, CREW.start, asks=False),
+        Tool("agent_send", "Give a task to an agent that is already running. Use its exact address from agent_list.",
+             {"agent": "string", "task": "string"}, CREW.send, asks=False),
+        Tool("agent_read", "Read what an agent said last. Use its exact address from agent_list.", {"agent": "string"}, CREW.read, asks=False),
     )

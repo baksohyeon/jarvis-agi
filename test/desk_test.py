@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
 sys.path.insert(0, BIN)
-import jarvis_desk as desk, jarvis_gate, jarvis_rex, jarvis_seal as seal
+import jarvis_desk as desk, jarvis_crew, jarvis_gate, jarvis_seal as seal
 
 
 class AtTheDesk(unittest.TestCase):
@@ -66,14 +66,14 @@ class AtTheDesk(unittest.TestCase):
         fake = "abcd1234" * 4
         for line in ("Authorization: Bearer " + fake, "GITHUB_TOKEN=gh" + "p_" + fake, "AWS_SECRET_ACCESS_KEY=" + fake,
                      "using s" + "k-proj-" + fake, '"password": "' + fake + '"', "api key: " + fake):
-            self.assertNotIn(fake, jarvis_rex.masked(line), line)
-            self.assertIn("[redacted]", jarvis_rex.masked(line), line)
+            self.assertNotIn(fake, jarvis_crew.masked(line), line)
+            self.assertIn("[redacted]", jarvis_crew.masked(line), line)
         plain = "Used 1200 tokens: 900 in\nPassword:\nAll 61 tests passed in task-list-for-the-new-release-notes"
-        self.assertEqual(jarvis_rex.masked(plain), plain)
+        self.assertEqual(jarvis_crew.masked(plain), plain)
 
     def test_only_the_listed_tools_skip_reconfirmation(self):
         self.assertEqual({t.name for t in desk.tools(print) if not t.asks},
-                         {"timer", "open_app", "rex_list", "rex_read", "rex_start", "rex_send"})
+                         {"timer", "open_app", "agent_list", "agent_read", "agent_start", "agent_send"})
         self.assertTrue(desk.Tool("new", "", {}, str).asks)
 
     def test_an_app_planted_by_a_brain_is_not_found(self):
@@ -104,30 +104,6 @@ class ThroughTheSeal(unittest.TestCase):
                 [d.close() for d in desks]
                 [r.close() for r in rooms]
                 seal.LOGINS = logins
-
-
-class RexInstructions(unittest.TestCase):
-    pane = {"session_id": "session:test", "block_id": "block:test"}
-    task = "Report the test result."
-
-    def test_waits_to_submit_until_the_instruction_is_visible(self):
-        typed = "› " + jarvis_rex.instruction(self.task)
-        with patch.object(jarvis_rex, "target", return_value=self.pane), \
-             patch.object(jarvis_rex, "agent", return_value=("codex", "idle")), \
-             patch.object(jarvis_rex, "screen", side_effect=["› Ask Codex to do anything", "› ", typed]), \
-             patch.object(jarvis_rex, "rex") as execute:
-            self.assertIn("Sent the instruction", jarvis_rex.send("", "block:test", self.task))
-        self.assertEqual([c.args[0] for c in execute.call_args_list], ["send", "send-key"])
-
-    def test_an_approval_or_an_existing_draft_receives_no_input(self):
-        for screen in ("› draft from the user", "› 1. Yes\nPress enter to confirm or esc to cancel"):
-            with patch.object(jarvis_rex, "target", return_value=self.pane), \
-                 patch.object(jarvis_rex, "agent", return_value=("codex", "idle")), \
-                 patch.object(jarvis_rex, "screen", return_value=screen), \
-                 patch.object(jarvis_rex, "rex") as execute:
-                with self.assertRaises(jarvis_rex.Refused):
-                    jarvis_rex.send("", "block:test", self.task)
-                execute.assert_not_called()
 
 
 if __name__ == "__main__":

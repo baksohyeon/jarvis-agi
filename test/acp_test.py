@@ -148,6 +148,15 @@ class Talking(unittest.TestCase):
         self.ask("지금 몇 시야? 그리고 일정도 확인해 줘.")
         self.assertTrue(self.mind.alive())
 
+    def test_the_agent_list_comes_from_this_mac_and_not_from_the_brain(self):
+        listed = json.dumps({"agents": [{"agent": "orca:x", "kind": "claude", "state": "blocked", "title": "here", "where": "orca"}], "could_not_read": []})
+        for outcome, local in ((lambda where: listed, True), (unittest.mock.Mock(side_effect=acp.jarvis_crew.Refused("neither")), False)):
+            self.mind.tools = lambda on_timer: (acp.jarvis_desk.Tool("agent_list", "", {"where": "string"}, outcome, asks=False),)
+            self.mind.gate = self.mind.gate or unittest.mock.Mock()
+            self.ask("에이전트 목록")
+            self.assertEqual("Orca · here · claude · 확인 대기" in self.said[-1][0], local)
+            self.assertEqual(self.mind.alive(), not local)
+
     def test_notes_meetings_and_errands_stay_home_unless_the_boss_said_so(self):
         private = {"notes": "my secret plan", "facts": "Facts now: dentist at nine"}
         with unittest.mock.patch.object(acp, "notes", lambda: private["notes"]), unittest.mock.patch.object(acp, "facts", lambda: private["facts"]):

@@ -742,7 +742,7 @@ class Types(unittest.TestCase):
 
 
 class Document(unittest.TestCase):
-    FILES = ("jarvis", "jarvis_talk.py", "jarvis_approve.py", "jarvis_gate.py", "jarvis_world.py", "jarvis_acp.py", "converse", "voice")
+    FILES = ("jarvis", "jarvis_talk.py", "jarvis_approve.py", "jarvis_gate.py", "jarvis_world.py", "jarvis_acp.py", "jarvis_crew.py", "jarvis_rex.py", "jarvis_orca.py", "jarvis_quick.py", "jarvis_desk.py", "converse", "voice")
 
     def test_it_describes_this_code(self):
         found = hashlib.sha256()
