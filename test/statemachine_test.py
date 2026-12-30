@@ -38,6 +38,9 @@ class Engine:
         self.ended = True
 
 
+TMUX_COMMAND_BYTES = 16000
+
+
 class Terminal:
     """A stand-in for tmux: one server, panes by session name, every key recorded with its pane."""
 
@@ -49,7 +52,9 @@ class Terminal:
         if args[0] == "kill-server":
             self.pane = 0
         elif args[0] == "new-session":
-            self.pane = self.calls.count("new-session")
+            if sum(len(a.encode()) + 1 for a in args) > TMUX_COMMAND_BYTES:
+                raise subprocess.CalledProcessError(1, args, stderr="command too long")
+            self.pane, self.opened = self.calls.count("new-session"), args
         elif args[0] == "list-panes":
             return "0\n" if self.pane else ""
         elif args[0] == "capture-pane":
@@ -62,9 +67,11 @@ class Terminal:
 
 class Case(unittest.TestCase):
     def setUp(self):
-        self.saved = [(m, k, getattr(m, k)) for m, k in ((talk, "tmux"), (talk, "subprocess"), (talk, "time"), (talk, "open_log"), (talk.Light, "show"))]
+        self.saved = [(m, k, getattr(m, k)) for m, k in ((talk, "tmux"), (talk, "PERSONA"), (talk, "subprocess"), (talk, "time"), (talk, "open_log"), (talk.Light, "show"))]
         self.terminal, self.shown, self.notes, self.engines = Terminal(), [], [], []
-        talk.tmux = self.terminal
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        talk.tmux, talk.PERSONA = self.terminal, os.path.join(self.folder.name, "persona.md")
         talk.subprocess = types.SimpleNamespace(run=untouchable, PIPE=-1, SubprocessError=subprocess.SubprocessError, TimeoutExpired=subprocess.TimeoutExpired,
                                                 Popen=lambda *a, **k: self.engines.append(Engine()) or self.engines[-1])
         talk.open_log = lambda: open(os.devnull, "a")
@@ -412,6 +419,15 @@ class Lifecycle(Case):
         [x.start() for x in both]
         [x.join(20) for x in both]
         self.assertEqual(term.calls.count("new-session"), 1)
+
+    def test_brain_opens_with_a_persona_longer_than_tmux_takes(self):
+        b, long = self.brain(), "가" * TMUX_COMMAND_BYTES
+        with unittest.mock.patch.object(talk.jarvis_memory, "recall", lambda: long):
+            b.open()
+            given = self.terminal.opened[self.terminal.opened.index("--append-system-prompt-file") + 1]
+            with open(given, encoding="utf-8") as f:
+                self.assertTrue(f.read().endswith(long))
+            self.assertEqual(os.stat(given).st_mode & 0o777, 0o600)
 
     def test_second_jarvis_does_not_start(self):
         jarvis = load("jarvis")

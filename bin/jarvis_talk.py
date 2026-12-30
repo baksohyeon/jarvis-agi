@@ -33,6 +33,7 @@ MAX_WATCH_FAULTS = 3
 BEAT_SECONDS, ERRAND_BEAT_SECONDS = 3 * 3600, 1800
 ERRANDS = os.path.expanduser("~/.local/share/jarvis-tts/errands.md")
 AWAY_SECONDS = 600
+PERSONA = os.path.expanduser("~/.local/share/jarvis-tts/persona.md")
 LAB = os.path.join(HOME, "bin", "lab")
 SETTINGS = json.dumps({
     "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": shlex.quote(os.path.join(HERE, "jarvis-now")), "timeout": 3}]}],
@@ -267,12 +268,15 @@ class Brain:
             self.on_error("메모 백업에 실패했습니다: %s" % e)
         session = str(uuid.uuid4())
         persona = "".join(open(os.path.join(HOME, f), encoding="utf-8").read() + "\n" for f in ("jarvis.md", "jarvis-notes.md")) + jarvis_memory.recall()
+        with open(os.open(PERSONA, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write(persona)
+        os.chmod(PERSONA, 0o600)
         tmux("kill-server", check=False)
         env = [x for k in ("REX_BLOCK", "REX_SERVER", "REX_SESSION", "CLAUDECODE") for x in ("-u", k)]
         own = account()
         env += ["CLAUDE_CONFIG_DIR=" + own] if own else []
         tmux("new-session", "-d", "-s", "brain", "-x", "220", "-y", "70", "-c", HOME, "env", *env, "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "claude", "--model", "sonnet", "--effort", "low",
-             "--setting-sources", "", "--disallowedTools", "AskUserQuestion", "--permission-mode", "auto", "--settings", SETTINGS, "--mcp-config", BEAR, "--session-id", session, "--append-system-prompt", persona)
+             "--setting-sources", "", "--disallowedTools", "AskUserQuestion", "--permission-mode", "auto", "--settings", SETTINGS, "--mcp-config", BEAR, "--session-id", session, "--append-system-prompt-file", PERSONA)
         self.block, self.recording = "brain", False
         threading.Thread(target=self.follow, args=(os.path.join(sessions(own), session + ".jsonl"), self.block), daemon=True).start()
         deadline = time.time() + 30
