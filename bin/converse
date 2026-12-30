@@ -357,6 +357,7 @@ class Conversation:
         self.device_off, self.lost = False, 0
         self.soft = os.path.join(folder, "cue.wav")
         self.guess = (0, "")
+        self.ended_at = 0
 
     def order(self, line):
         try:
@@ -548,7 +549,7 @@ class Conversation:
             if paused:
                 emit("ignored", text=text)
         else:
-            emit("heard", text=text, cut=cut)
+            emit("heard", text=text, cut=cut, wait=round(time.time() - self.ended_at, 2) if self.ended_at else 0)
 
     def device_events(self, audio):
         for line in audio.stderr:
@@ -611,7 +612,7 @@ class Conversation:
             nonlocal drafts, drafted, speaking, held
             sound, pieces, no, turns.kept = np.concatenate(turns.kept), turns.pieces, turns.no, None
             drafts, drafted, held = drafts + 1, False, False
-            self.words = ""
+            self.words, self.ended_at = "", time.time()
             self.sounds.put((sound, speaking, True, pieces, no, drafts))
 
         def drop():

@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+import json, os, sys, tempfile, time
+
+LAPS = os.path.expanduser("~/.local/share/jarvis-tts/latency.jsonl")
+STAGES = ("recognise", "deliver", "brain", "voice", "felt")
+
+
+def read(path, since=0):
+    found = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("at", 0) >= since and all(isinstance(row.get(k), (int, float)) for k in ("deliver", "brain", "voice", "felt")):
+                    found.append(row)
+    except OSError:
+        pass
+    return found
+
+
+def middle(values, share):
+    values = sorted(values)
+    return values[min(len(values) - 1, int(len(values) * share))]
+
+
+def report(rows):
+    if not rows:
+        return "No turns recorded yet. They are written to %s when Jarvis answers aloud." % LAPS
+    out = ["%d turns, %s to %s" % (len(rows), *(time.strftime("%m-%d %H:%M", time.localtime(r["at"])) for r in (rows[0], rows[-1])))]
+    for kind in ("voice", "typed"):
+        some = [r for r in rows if r.get("kind") == kind]
+        if not some:
+            continue
+        out.append("")
+        out.append("%s, %d turns   median   slowest tenth   share of felt" % (kind, len(some)))
+        felt = sum(r["felt"] for r in some) or 1
+        for stage in STAGES:
+            values = [r[stage] for r in some if stage in r]
+            if values:
+                share = "" if stage == "felt" else "%3d%%" % round(100 * sum(values) / felt)
+                out.append("  %-10s %7.1fs %14.1fs   %s" % (stage, middle(values, .5), middle(values, .9), share))
+        out.append("  within 3 seconds: %d%%" % round(100 * sum(r["felt"] <= 3 for r in some) / len(some)))
+        fillers = [r["filler"] for r in some if "filler" in r]
+        if fillers:
+            out.append("  a filler line was spoken first in %d turns" % len(fillers))
+    return "\n".join(out)
+
+
+def test():
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "latency.jsonl")
+        assert "No turns" in report(read(path))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"at": 10, "kind": "voice", "talk": 2, "recognise": 1, "deliver": 0.5, "brain": 2, "voice": 0.5, "felt": 4}\n')
+            f.write('not json\n{"at": 20, "kind": "voice"}\n')
+            f.write('{"at": 30, "kind": "typed", "deliver": 0.2, "brain": 1, "voice": 0.8, "felt": 2, "filler": 0.5}\n')
+        rows = read(path)
+        assert len(rows) == 2, rows
+        assert len(read(path, since=25)) == 1
+        text = report(rows)
+        assert "voice, 1 turns" in text and "typed, 1 turns" in text and "within 3 seconds: 100%" in text and "within 3 seconds: 0%" in text, text
+        assert " 50%" in text and "a filler line was spoken first in 1 turns" in text, text
+    print("ok latency")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--test"]:
+        test()
+    elif sys.argv[1:2] == ["--today"]:
+        print(report(read(LAPS, time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")))))
+    elif not sys.argv[1:]:
+        print(report(read(LAPS)))
+    else:
+        sys.exit("jarvis-latency [--today | --test]")

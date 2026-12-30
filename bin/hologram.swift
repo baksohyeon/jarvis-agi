@@ -1,7 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
 import MetalKit
-import ScreenCaptureKit
 import SwiftUI
 
 let shader = """
@@ -417,65 +416,182 @@ func answer(_ word: String) {
     say("\(word) \(state.ticket)")
 }
 
+enum Look {
+    static let speech = 19.0, large = 17.0, choice = 16.0, chat = 14.5, body = 14.0, small = 13.0, tiny = 12.0, date = 11.5, name = 11.0, icon = 18.0
+    static let cardCorner = 24.0, speechCorner = 26.0, keyCorner = 20.0, bubbleCorner = 15.0, fieldCorner = 21.0, statusCorner = 27.0
+    static let keyWide = 68.0, keyTall = 54.0, statusWide = 86.0, choiceTall = 46.0, panelWide = 460.0, speechWide = 560.0, inset = 22.0
+    static let veil = 0.24
+}
+var veil: Color { (state.bright ? Color.white : .black).opacity(Look.veil) }
 var ink: Color { state.bright ? Color(white: 0.08) : .white }
 var glow: Color { state.bright ? Color(red: 0, green: 0.42, blue: 0.6) : Color(red: 0.55, green: 0.92, blue: 1) }
+
+enum Piece: Equatable {
+    case turn(mine: Bool, time: String, said: [String], panel: String = ""), note(String), row([String]), title(String), quote(String), code(String), line(String)
+}
+
+func pieces(_ text: String) -> [Piece] {
+    let history = text.hasPrefix("## 지난 대화")
+    var found: [Piece] = [], fenced = false, columns = 0
+    for raw in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        if line.hasPrefix("```") { fenced.toggle(); continue }
+        if fenced { found.append(.code(raw)); continue }
+        if line.isEmpty { continue }
+        if line.hasPrefix("|") {
+            var cells = line.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            cells.removeFirst()
+            if line.count > 1, line.hasSuffix("|") { cells.removeLast() }
+            if !cells.isEmpty, cells.allSatisfy({ !$0.isEmpty && $0.allSatisfy { "-: ".contains($0) } }) { continue }
+            if columns == 0 { columns = cells.count }
+            found.append(.row(cells + Array(repeating: "", count: max(0, columns - cells.count))))
+            continue
+        }
+        columns = 0
+        let part = line.dropFirst().split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+        if history, line.hasPrefix("@"), part.count == 3 {
+            if part[0] == "p", case let .turn(mine, time, said, _) = found.last {
+                found[found.count - 1] = .turn(mine: mine, time: time, said: said, panel: part[2].replacingOccurrences(of: "\u{2424}", with: "\n"))
+            } else if part[0] == "d" {
+                found.append(.note(part[2]))
+            } else if part[0] == "n" {
+                found.append(.note("\(part[2])  \(part[1])"))
+            } else {
+                found.append(.turn(mine: part[0] == "me", time: part[1], said: part[2].split(separator: "\t", maxSplits: 1).map(String.init)))
+            }
+        } else if line.range(of: "^#{1,6} ", options: .regularExpression) != nil {
+            found.append(.title(line.trimmingCharacters(in: CharacterSet(charactersIn: "# "))))
+        } else if line.hasPrefix("> ") {
+            found.append(.quote(String(line.dropFirst(2))))
+        } else if line.hasPrefix("- ") || line.hasPrefix("* ") {
+            found.append(.line(raw.prefix { $0 == " " } + "·  " + line.dropFirst(2)))
+        } else {
+            found.append(.line(line))
+        }
+    }
+    return found
+}
+
+func tame(_ words: String) -> String {
+    let all = Array(words)
+    var out = "", code = false
+    func word(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber) }
+    for (at, c) in all.enumerated() {
+        let before = at > 0 ? all[at - 1] : " ", after = at + 1 < all.count ? all[at + 1] : " "
+        if c == "`" { code.toggle() }
+        if !code, c == "_", before == "_" || after == "_" {
+            out += "\\_"
+        } else if !code, c == "*", word(before), word(after) {
+            out += "\\*"
+        } else {
+            out.append(c)
+        }
+    }
+    return out
+}
 
 struct Card: View {
     let text: String
     @ObservedObject var s = state
     func rich(_ s: String) -> Text {
-        Text((try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s))
+        Text((try? AttributedString(markdown: tame(s), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s))
     }
-    @ViewBuilder func turn(_ line: String) -> some View {
-        let part = line.dropFirst().split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
-        if part.count == 3 {
-            let who = part[0], mine = who == "me"
-            if who == "d" || who == "n" {
-                Text(who == "d" ? part[2] : "\(part[2])  \(part[1])").font(.system(size: 11.5)).foregroundStyle(ink.opacity(0.55))
-                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 2)
-            } else {
-                VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
-                    Text("\(mine ? "나" : "자비스")  \(part[1])").font(.system(size: 11, weight: .medium)).foregroundStyle(mine ? ink.opacity(0.6) : glow)
-                    let said = part[2].split(separator: "\t", maxSplits: 1).map(String.init)
-                    VStack(alignment: .leading, spacing: 7) {
-                        ForEach(Array(said.enumerated()), id: \.offset) { _, words in
-                            Text(words).foregroundStyle(!mine && words.range(of: "[가-힣]", options: .regularExpression) == nil ? glow : ink)
+    // English is what was spoken, in the accent colour; Korean under it is its subtitle. Either may quote the other.
+    func english(_ words: String) -> Bool {
+        words.unicodeScalars.filter { $0.isASCII && $0.properties.isAlphabetic }.count > words.unicodeScalars.filter { ("가"..."힣").contains($0) }.count
+    }
+    func turn(mine: Bool, time: String, said: [String], panel: String) -> some View {
+        VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+            Text("\(mine ? "나" : "자비스")  \(time)").font(.system(size: Look.name, weight: .medium)).foregroundStyle(mine ? ink.opacity(0.6) : glow)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(said.enumerated()), id: \.offset) { at, words in
+                    if mine {
+                        rich(words).foregroundStyle(ink)
+                    } else if english(words) {
+                        rich(words).fontWeight(.medium).foregroundStyle(glow)
+                    } else {
+                        rich(words).foregroundStyle(ink.opacity(at > 0 ? 0.85 : 1))
+                    }
+                }
+                if !panel.isEmpty {
+                    Rectangle().fill(ink.opacity(0.3)).frame(height: 0.5).padding(.vertical, 2)
+                    blocks(panel)
+                }
+            }
+                .font(.system(size: Look.chat)).lineSpacing(5).textSelection(.enabled).tint(glow)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background((mine ? glow.opacity(0.22) : ink.opacity(0.09)), in: RoundedRectangle(cornerRadius: Look.bubbleCorner, style: .continuous))
+        }
+        .padding(mine ? .leading : .trailing, 44).padding(.top, 5)
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+    }
+    // What a reply showed on screen, inside its bubble. Table columns take the width their words need.
+    func blocks(_ text: String) -> some View {
+        var groups: [[Piece]] = []
+        for piece in pieces(text) {
+            if case .row = piece, case .row = groups.last?.first { groups[groups.count - 1].append(piece) } else { groups.append([piece]) }
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                if case .row = group[0] { table(group) } else { block(group[0]) }
+            }
+        }
+        .font(.system(size: Look.body))
+    }
+    func table(_ rows: [Piece]) -> some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 6) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { at, piece in
+                if case let .row(cells) = piece {
+                    GridRow {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { i, cell in
+                            rich(cell).fontWeight(at == 0 ? .semibold : i == 0 ? .medium : .regular).foregroundStyle(ink)
                         }
                     }
-                        .font(.system(size: 14.5)).lineSpacing(5).textSelection(.enabled)
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background((mine ? glow.opacity(0.22) : ink.opacity(0.09)), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    if at < rows.count - 1 { Rectangle().fill(ink.opacity(at == 0 ? 0.55 : 0.2)).frame(height: 0.5).gridCellUnsizedAxes(.horizontal) }
                 }
-                .padding(mine ? .leading : .trailing, 44).padding(.top, 5)
-                .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
             }
+        }
+    }
+    @ViewBuilder func block(_ piece: Piece) -> some View {
+        switch piece {
+        case let .title(words):
+            rich(words).font(.system(size: Look.chat, weight: .semibold))
+        case let .quote(words):
+            rich(words).foregroundStyle(ink.opacity(0.85)).padding(.leading, 10)
+                .overlay(alignment: .leading) { Rectangle().fill(glow.opacity(0.7)).frame(width: 2) }
+        case let .code(words):
+            Text(verbatim: words.isEmpty ? " " : words).font(.system(size: Look.small, design: .monospaced))
+        case let .line(words):
+            rich(words)
+        default:
+            EmptyView()
         }
     }
     var body: some View {
-        let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         VStack(alignment: .leading, spacing: 7) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                if line.hasPrefix("@") {
-                    turn(line)
-                } else if line.hasPrefix("|") {
-                    let cells = line.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-                    if !cells.allSatisfy({ $0.allSatisfy { "-: ".contains($0) } }) {
-                        HStack(alignment: .top, spacing: 12) {
-                            ForEach(Array(cells.enumerated()), id: \.offset) { i, cell in
-                                rich(cell).frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(ink).fontWeight(i == 0 ? .medium : .regular)
-                            }
+            ForEach(Array(pieces(text).enumerated()), id: \.offset) { _, piece in
+                switch piece {
+                case let .turn(mine, time, said, panel):
+                    turn(mine: mine, time: time, said: said, panel: panel)
+                case let .note(words):
+                    Text(words).font(.system(size: Look.date)).foregroundStyle(ink.opacity(0.55))
+                        .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 2)
+                case let .row(cells):
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { i, cell in
+                            rich(cell).frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(ink).fontWeight(i == 0 ? .medium : .regular)
                         }
-                        Rectangle().fill(ink.opacity(0.3)).frame(height: 0.5)
                     }
-                } else if line.hasPrefix("#") {
-                    rich(line.trimmingCharacters(in: CharacterSet(charactersIn: "# "))).font(.system(size: 17, weight: .medium))
-                } else {
-                    rich(line.hasPrefix("- ") ? "·  " + line.dropFirst(2) : line)
+                    Rectangle().fill(ink.opacity(0.3)).frame(height: 0.5)
+                case let .title(words):
+                    rich(words).font(.system(size: Look.large, weight: .medium))
+                case .quote, .code, .line:
+                    block(piece)
                 }
             }
         }
-        .font(.system(size: 14)).frame(maxWidth: .infinity, alignment: .leading).padding(22)
-        .modifier(Pane(radius: 24, reading: true))
+        .font(.system(size: Look.body)).frame(maxWidth: .infinity, alignment: .leading).padding(Look.inset)
+        .modifier(Pane(radius: Look.cardCorner, reading: true))
         .environment(\.colorScheme, .dark)
     }
 }
@@ -510,8 +626,8 @@ struct Choice: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let me = main ? "approve" : "deny", lit = s.over == me
         let fill = main ? Color(red: 0, green: 0.42, blue: 0.92).opacity(lit ? 1 : 0.92) : ink.opacity(lit ? 0.24 : 0.14)
-        let face = configuration.label.font(.system(size: 16, weight: .semibold)).foregroundStyle(main ? .white : ink).shadow(color: .clear, radius: 0)
-            .frame(maxWidth: .infinity).frame(height: 46).background(Capsule().fill(fill)).contentShape(Capsule())
+        let face = configuration.label.font(.system(size: Look.choice, weight: .semibold)).foregroundStyle(main ? .white : ink).shadow(color: .clear, radius: 0)
+            .frame(maxWidth: .infinity).frame(height: Look.choiceTall).background(Capsule().fill(fill)).contentShape(Capsule())
         return Group { if #available(macOS 26.0, *) { face.glassEffect(.clear.interactive(), in: Capsule()) } else { face } }
             .overlay(Capsule().strokeBorder(.white.opacity(main ? 0.45 : 0.3), lineWidth: 0.5).allowsHitTesting(false))
             .scaleEffect(still ? 1 : configuration.isPressed ? 0.97 : lit ? 1.02 : 1)
@@ -525,12 +641,12 @@ struct Key: ButtonStyle {
     @ObservedObject var s = state
     @Environment(\.accessibilityReduceMotion) var still
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.frame(width: 68, height: 54)
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(ink.opacity(configuration.isPressed ? 0.22 : s.over == name ? 0.12 : 0.001)))
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill((s.bright ? Color.white : .black).opacity(0.24)))
-            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .modifier(Pane(radius: 20))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(glow.opacity(s.over == name ? 0.9 : 0), lineWidth: 1).allowsHitTesting(false))
+        configuration.label.frame(width: Look.keyWide, height: Look.keyTall)
+            .background(RoundedRectangle(cornerRadius: Look.keyCorner, style: .continuous).fill(ink.opacity(configuration.isPressed ? 0.22 : s.over == name ? 0.12 : 0.001)))
+            .background(RoundedRectangle(cornerRadius: Look.keyCorner, style: .continuous).fill(veil))
+            .contentShape(RoundedRectangle(cornerRadius: Look.keyCorner, style: .continuous))
+            .modifier(Pane(radius: Look.keyCorner))
+            .overlay(RoundedRectangle(cornerRadius: Look.keyCorner, style: .continuous).strokeBorder(glow.opacity(s.over == name ? 0.9 : 0), lineWidth: 1).allowsHitTesting(false))
             .scaleEffect(still ? 1 : configuration.isPressed ? 0.94 : s.over == name ? 1.06 : 1)
             .onHover { s.over = $0 ? name : s.over == name ? "" : s.over }
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed).animation(.easeOut(duration: 0.15), value: s.over == name)
@@ -544,22 +660,22 @@ struct Approval: View {
         let cut = text.range(of: "\n\n"), from = cut.map { String(text[..<$0.lowerBound]) } ?? "Jarvis", ask = cut.map { String(text[$0.upperBound...]) } ?? text
         let tall = min(200, max(80, s.room - 230 - (s.typing ? 56 : 0))), long = s.askFull > tall
         VStack(alignment: .leading, spacing: 14) {
-            Text("이대로 할까요, 보스?").font(.system(size: 19, weight: .medium))
+            Text("이대로 할까요, 보스?").font(.system(size: Look.speech, weight: .medium))
             ScrollView {
-                Text(ask).font(.system(size: 13, design: .monospaced)).lineSpacing(5)
+                Text(ask).font(.system(size: Look.small, design: .monospaced)).lineSpacing(5)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.askFull = $0 }
             }
             .frame(height: min(tall, s.askFull)).scrollDisabled(!long).scrollIndicators(.visible)
             .overlay(alignment: .leading) { Rectangle().fill(ink.opacity(0.4)).frame(width: 0.5) }
-            if long { Text("아래로 더 있습니다").font(.system(size: 12, weight: .semibold)).padding(.leading, 12).padding(.top, -8) }
-            Text(from).font(.system(size: 13)).opacity(0.8).lineLimit(1).truncationMode(.middle)
+            if long { Text("아래로 더 있습니다").font(.system(size: Look.tiny, weight: .semibold)).padding(.leading, 12).padding(.top, -8) }
+            Text(from).font(.system(size: Look.small)).opacity(0.8).lineLimit(1).truncationMode(.middle)
             HStack(spacing: 10) {
                 Button { answer("deny") } label: { Label("거절", systemImage: "xmark") }.buttonStyle(Choice(main: false))
                 Button { answer("approve") } label: { Label("승인", systemImage: "checkmark") }.buttonStyle(Choice(main: true))
             }
         }
-        .padding(22).modifier(Pane(radius: 24))
+        .padding(Look.inset).modifier(Pane(radius: Look.cardCorner))
     }
 }
 
@@ -574,8 +690,8 @@ struct Words: View {
     func tab(_ symbol: String, _ name: String, _ does: String, _ act: @escaping () -> Void) -> some View {
         Button(action: act) {
             VStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 18, weight: .semibold)).frame(height: 22).contentTransition(.symbolEffect(.replace))
-                Text(name).font(.system(size: 11, weight: .semibold))
+                Image(systemName: symbol).font(.system(size: Look.icon, weight: .semibold)).frame(height: 22).contentTransition(.symbolEffect(.replace))
+                Text(name).font(.system(size: Look.name, weight: .semibold))
             }
         }.buttonStyle(Key(name: name)).help(does).accessibilityLabel(does)
     }
@@ -595,14 +711,14 @@ struct Words: View {
     }
     var bar: some View {
         HStack(spacing: 8) {
-            tab("keyboard", "입력", "글로 말하기") { writing.open() }
+            tab("keyboard", "입력", s.typing ? "입력창 닫기" : "글로 말하기") { writing.toggle() }
             tab("clock.arrow.circlepath", "대화", "지난 대화 보기") { history() }
             VStack(spacing: 4) {
-                Image(systemName: doing.0).font(.system(size: 17, weight: .semibold)).frame(height: 22)
+                Image(systemName: doing.0).font(.system(size: Look.large, weight: .semibold)).frame(height: 22)
                     .contentTransition(.symbolEffect(.replace)).symbolEffect(.variableColor.iterative, isActive: !still && ["hearing", "listening", "thinking", "speaking"].contains(s.mode))
-                Text(doing.1).font(.system(size: 11, weight: .medium)).contentTransition(.opacity)
+                Text(doing.1).font(.system(size: Look.name, weight: .medium)).contentTransition(.opacity)
             }
-            .animation(.easeOut(duration: 0.2), value: doing.1).frame(width: 86, height: 54).background(Capsule().fill((s.bright ? Color.white : .black).opacity(0.24))).modifier(Pane(radius: 27)).accessibilityElement(children: .combine)
+            .animation(.easeOut(duration: 0.2), value: doing.1).frame(width: Look.statusWide, height: Look.keyTall).background(Capsule().fill(veil)).modifier(Pane(radius: Look.statusCorner)).accessibilityElement(children: .combine)
             tab(s.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", "소리", s.muted ? "소리 켜기" : "소리 끄기") { s.muted.toggle(); say("mute") }
             tab(s.micMuted || s.mode == "off" ? "mic.slash.fill" : "mic.fill", "마이크", s.mode == "off" ? "깨우기" : s.micMuted ? "마이크 켜기" : s.ptt ? "누르고 있는 동안 말하기" : "마이크 끄기") {
                 if s.mode == "off" || s.micMuted || !s.ptt { say("mic") }
@@ -616,12 +732,12 @@ struct Words: View {
     }
     var card: some View {
         ScrollView(.vertical) {
-            Card(text: s.card).fixedSize(horizontal: false, vertical: true).frame(width: 460)
+            Card(text: s.card).fixedSize(horizontal: false, vertical: true).frame(width: Look.panelWide)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.cardFull = $0 }
                 .onTapGesture { s.card = "" }
         }
         .defaultScrollAnchor(s.card.hasPrefix("## 지난 대화") ? .bottom : .top)
-        .id(s.card).frame(width: 460).frame(maxHeight: min(s.cardFull, max(120, s.room - typed - (s.text.isEmpty ? 0 : s.said + 10)))).clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .id(s.card).frame(width: Look.panelWide).frame(maxHeight: min(s.cardFull, max(120, s.room - typed - (s.text.isEmpty ? 0 : s.said + 10)))).clipShape(RoundedRectangle(cornerRadius: Look.cardCorner, style: .continuous))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { s.cardRect = $0 }
         .offset(x: s.shift).transition(arrive)
     }
@@ -639,16 +755,16 @@ struct Words: View {
             let tall = max(120, s.room - typed - (s.card.isEmpty ? 0 : 130))
             ScrollView(.vertical) {
                 VStack(spacing: 9) {
-                    Text(s.text).font(.system(size: 19, weight: .medium)).foregroundStyle(s.who == "jarvis" ? glow : ink)
-                    if !s.ko.isEmpty { Text(s.ko).font(.system(size: 17)).foregroundStyle(ink) }
+                    Text(s.text).font(.system(size: Look.speech, weight: .medium)).foregroundStyle(s.who == "jarvis" ? glow : ink)
+                    if !s.ko.isEmpty { Text(s.ko).font(.system(size: Look.large)).foregroundStyle(ink) }
                 }
                 .lineSpacing(5).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 26).padding(.vertical, 16).frame(maxWidth: 560)
-                .modifier(Pane(radius: 26, reading: true))
+                .padding(.horizontal, 26).padding(.vertical, 16).frame(maxWidth: Look.speechWide)
+                .modifier(Pane(radius: Look.speechCorner, reading: true))
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.saidFull = $0 }
             }
             .scrollIndicators(s.saidFull > tall ? .visible : .hidden)
-            .id(s.text).frame(width: 560, height: min(tall, s.saidFull)).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .id(s.text).frame(width: Look.speechWide, height: min(tall, s.saidFull)).clipShape(RoundedRectangle(cornerRadius: Look.speechCorner, style: .continuous))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { s.textRect = $0 }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.said = $0 }
             .offset(x: s.wideShift).transition(arrive)
@@ -656,7 +772,7 @@ struct Words: View {
     }
     @ViewBuilder var approval: some View {
         if !s.approve.isEmpty {
-            Approval(text: s.approve).frame(width: 460).environment(\.colorScheme, .dark)
+            Approval(text: s.approve).frame(width: Look.panelWide).environment(\.colorScheme, .dark)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { s.askRect = $0 }
             .offset(x: s.shift).transition(arrive)
         }
@@ -757,14 +873,15 @@ window.contentView = root
 struct Line2: View {
     @ObservedObject var s = state
     var body: some View {
-        HStack { Spacer(); Image(systemName: "return").font(.system(size: 13, weight: .medium)).opacity(0.8).padding(.trailing, 18) }
-            .frame(width: 372, height: 42).modifier(Pane(radius: 21))
-            .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous).strokeBorder(glow.opacity(0.8), lineWidth: 1))
+        HStack { Spacer(); Image(systemName: "return").font(.system(size: Look.small, weight: .medium)).opacity(0.8).padding(.trailing, 18) }
+            .frame(width: 372, height: 42).background(RoundedRectangle(cornerRadius: Look.fieldCorner, style: .continuous).fill(veil)).modifier(Pane(radius: Look.fieldCorner))
+            .overlay(RoundedRectangle(cornerRadius: Look.fieldCorner, style: .continuous).strokeBorder(glow.opacity(0.8), lineWidth: 1))
     }
 }
+var headless = false
 final class Writing: LitPanel, NSTextFieldDelegate {
     let field = NSTextField()
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { !headless }
     init() {
         super.init(contentRect: .init(x: 0, y: 0, width: 380, height: 46), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         isOpaque = false; backgroundColor = .clear; hasShadow = false; hidesOnDeactivate = false; isReleasedWhenClosed = false
@@ -776,7 +893,7 @@ final class Writing: LitPanel, NSTextFieldDelegate {
         glass.frame = all
         field.frame = .init(x: 24, y: 11, width: 310, height: 24)
         field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
-        field.font = .systemFont(ofSize: 17, weight: .medium); field.textColor = .white
+        field.font = .systemFont(ofSize: Look.large, weight: .medium); field.textColor = .white
         field.cell?.usesSingleLineMode = true; field.cell?.isScrollable = true
         field.delegate = self
         root.addSubview(glass); root.addSubview(field)
@@ -789,7 +906,14 @@ final class Writing: LitPanel, NSTextFieldDelegate {
         window.addChildWindow(self, ordered: .above)
         makeKeyAndOrderFront(nil)
         makeFirstResponder(field)
-        (field.currentEditor() as? NSTextView)?.insertionPointColor = NSColor(glow)
+        guard let editor = field.currentEditor() as? NSTextView else { return }
+        editor.insertionPointColor = NSColor(glow)
+        editor.selectedRange = .init(location: (editor.string as NSString).length, length: 0)
+    }
+    var openAtPress = false
+    func toggle() {
+        let clicked = NSApp.currentEvent?.type == .leftMouseUp
+        if clicked ? openAtPress : isVisible { away() } else { open() }
     }
     func dress() {
         field.textColor = state.bright ? NSColor(white: 0.08, alpha: 1) : .white
@@ -799,16 +923,31 @@ final class Writing: LitPanel, NSTextFieldDelegate {
         setFrameOrigin(.init(x: window.frame.minX + slot.minX, y: window.frame.maxY - slot.maxY))
         alphaValue = 1
     }
-    func away() { state.typing = false; window.removeChildWindow(self); orderOut(nil) }
+    func away() { (field.currentEditor() as? NSTextView)?.unmarkText(); state.typing = false; window.removeChildWindow(self); orderOut(nil) }
     override func resignKey() { super.resignKey(); away() }
+    var foreign = false
+    var begun: Int?
+    var byHand: Bool {
+        guard let event = NSApp.currentEvent, event.type == .keyDown, let made = event.cgEvent else { return false }
+        return made.getIntegerValueField(.eventSourceUnixProcessID) == 0
+    }
     func send() {
         let words = field.stringValue.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        let word = foreign || !byHand ? "foreign " : "type "
+        let ticket = begun ?? state.ticket
         field.stringValue = ""
-        if !words.isEmpty { say("type " + words) }
+        foreign = false
+        begun = nil
+        if !words.isEmpty { say("seen \(ticket)"); say(word + words) }
+    }
+    func controlTextDidChange(_ note: Notification) {
+        if field.stringValue.isEmpty { foreign = false; begun = nil; return }
+        if begun == nil { begun = state.ticket }
+        if !byHand { foreign = true }
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         if command == #selector(NSResponder.insertNewline(_:)) { textView.unmarkText(); send(); return true }
-        if command == #selector(NSResponder.cancelOperation(_:)) { field.stringValue = ""; away(); return true }
+        if command == #selector(NSResponder.cancelOperation(_:)) { field.stringValue = ""; foreign = false; begun = nil; away(); return true }
         return false
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -820,6 +959,7 @@ final class Writing: LitPanel, NSTextFieldDelegate {
     }
 }
 let writing = Writing()
+NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { writing.openAtPress = writing.isVisible; return $0 }
 func hold(_ down: Bool) {
     guard down != state.holding else { return }
     state.holding = down
@@ -867,29 +1007,9 @@ func shine(_ light: Double) {
     guard bright != state.bright else { return }
     state.bright = bright; writing.dress()
 }
-func systemLight() -> Double { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? 1 : 0 }
-var looking = false
-@MainActor func glance() async {
-    guard !looking, !state.mode.isEmpty else { return }
-    guard CGPreflightScreenCaptureAccess(), let screen = window.screen, let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return shine(systemLight()) }
-    looking = true
-    defer { looking = false }
-    let y = state.tight ? center().y + 180 : center().y - 440
-    let spot = NSRect(x: center().x + state.shift - 200, y: y, width: 400, height: 260).intersection(screen.frame)
-    guard spot.width > 20, spot.height > 20 else { return }
-    do {
-        let all = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = all.displays.first(where: { $0.displayID == number }) else { return }
-        let mine = all.windows.filter { $0.owningApplication?.processID == getpid() }
-        let setup = SCStreamConfiguration()
-        setup.sourceRect = .init(x: spot.minX - screen.frame.minX, y: screen.frame.maxY - spot.maxY, width: spot.width, height: spot.height)
-        setup.width = 16; setup.height = 12; setup.showsCursor = false
-        let small = try await SCScreenshotManager.captureImage(contentFilter: .init(display: display, excludingWindows: mine), configuration: setup)
-        var dots = [UInt8](repeating: 0, count: 16 * 12)
-        guard let grey = CGContext(data: &dots, width: 16, height: 12, bitsPerComponent: 8, bytesPerRow: 16, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
-        grey.draw(small, in: .init(x: 0, y: 0, width: 16, height: 12))
-        shine(Double(dots.reduce(0) { $0 + Int($1) }) / Double(dots.count) / 255)
-    } catch { shine(systemLight()) }
+func glance() {
+    guard !state.mode.isEmpty else { return }
+    shine(NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? 1 : 0)
 }
 func putAway(_ stamp: Date, after seconds: Double) {
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
@@ -923,7 +1043,7 @@ let heartbeat = Timer(timeInterval: 0.25, repeats: true) { _ in
     ownClock = clock
 }
 RunLoop.main.add(heartbeat, forMode: .common)
-Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in Task { @MainActor in await glance() } }
+Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in glance() }
 Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     if NSEvent.pressedMouseButtons != 0 { return }
     let p = NSEvent.mouseLocation
@@ -989,7 +1109,7 @@ DispatchQueue.global().async {
             }
             if let t = e["text"] as? String {
                 state.who = e["who"] as? String ?? "jarvis"
-                state.text = t
+                state.text = t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : t
                 state.ko = e["ko"] as? String ?? ""
                 let stamp = Date()
                 state.textAt = stamp
@@ -997,9 +1117,9 @@ DispatchQueue.global().async {
             }
             if let a = e["approve"] as? String { state.approve = a }
             if let n = e["ticket"] as? Int { state.ticket = n }
-            if e["approve"] != nil || e["card"] != nil || e["text"] != nil { Task { @MainActor in await glance() } }
+            if e["approve"] != nil || e["card"] != nil || e["text"] != nil { glance() }
             if let c = e["card"] as? String {
-                state.card = c
+                state.card = c.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : c
                 let stamp = Date()
                 state.cardAt = stamp
                 putAway(stamp, after: 20 + Double(c.count) / 10)

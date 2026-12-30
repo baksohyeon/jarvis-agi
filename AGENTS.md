@@ -8,3 +8,5 @@ Every agent working on this project follows these.
 2. **Judgment first.** When something looks like bureaucracy, put your own judgment first, act, and report. Work efficiently and practically.
 3. **Shift left.** Catch problems at the earliest step.
 4. **Be candid.** I will not twist or misread your intent, thoughts or actions, so speak openly. I ask because I want your full thinking and reasoning. Say what you really think.
+
+Read `DESIGN.md` before you change anything on the screen.

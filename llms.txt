@@ -73,6 +73,7 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 
 - What is missing: `bin/setup --check`
 - App log: `~/Library/Logs/jarvis.log`
+- Slow answers: `bin/jarvis-latency` shows where the time went in each turn. It keeps numbers only, in `~/.local/share/jarvis-tts/latency.jsonl`.
 - No reaction to the name: check the microphone permission and the input device in System Settings.
 - Keep the approval gate `bin/jarvis_gate.py` on. It holds only the short list in that file, such as `rm -r` and forced pushes. It is not a sandbox: other commands and connectors can run without asking, and the user's own Claude Code settings, deny rules and hooks are not loaded. Tell the user this before the first start. This paragraph is about Claude Code. For the agents from `brains.json`, see "Brain".
 

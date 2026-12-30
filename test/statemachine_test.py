@@ -1141,6 +1141,160 @@ class Silent(Case):
         self.assertEqual(told, ["error"])
 
 
+class Typing(Case):
+    def card_up(self):
+        t, pressed, asked = self.talk(), [], []
+        t.mode, t.order, t.behind = "listening", lambda **what: True, lambda work: work()
+        t.heard = lambda text, heard, kind: asked.append(text)
+        real = t.click
+        t.click = lambda what="click": pressed.append(what) if what.partition(" ")[0] in ("approve", "deny") else real(what)
+        t.card = talk.Card("request", "rm -r build")
+        t.light.ticket, t.light.shown_at = 7, talk.time.time() - 5
+        return t, pressed, asked
+
+    def test_words_that_real_keys_did_not_type_cannot_approve(self):
+        t, pressed, asked = self.card_up()
+        t.click("seen 7")
+        t.click("foreign 승인")
+        self.assertEqual((pressed, asked), ([], []))
+        self.assertTrue(any("실제 키" in line for line in self.notes), self.notes)
+        self.assertEqual(self.shown[-1].get("text"), talk.PRESS)
+
+    def test_other_words_typed_that_way_still_reach_the_brain(self):
+        t, pressed, asked = self.card_up()
+        t.click("foreign 오늘 회의 몇 개야?")
+        self.assertEqual((pressed, asked), ([], ["오늘 회의 몇 개야?"]))
+        self.assertEqual(t.seen, 0)
+
+    def test_words_begun_under_another_card_cannot_approve_this_one(self):
+        t, pressed, asked = self.card_up()
+        t.click("seen 6")
+        t.click("type 승인")
+        self.assertEqual((pressed, asked), ([], []))
+        self.assertTrue(any("바뀌어" in line for line in self.notes), self.notes)
+        self.assertEqual(self.shown[-1].get("text"), talk.PRESS)
+        t.click("seen 7")
+        t.click("type 승인")
+        self.assertEqual(t.seen, 7)
+
+    def test_a_press_that_did_not_take_brings_the_card_back(self):
+        for answer in (lambda asked, yes: False, lambda asked, yes: (_ for _ in ()).throw(OSError("tmux is gone"))):
+            t = self.talk()
+            t.behind, t.brain.answer = lambda work: None, answer
+            t.asked, t.card = "rm -r build", talk.Card("dialog", "rm -r build")
+            t.light.ticket, t.light.shown_at = 7, talk.time.time() - 5
+            del self.shown[:]
+            t.click("approve 7")
+            self.assertEqual([what.get("approve") for what in self.shown if "approve" in what], ["rm -r build"])
+
+    def test_words_typed_with_real_keys_see_the_card(self):
+        t, pressed, asked = self.card_up()
+        t.click("seen 7")
+        t.click("type 승인")
+        self.assertEqual(t.seen, 7)
+        t.click("type 승인")
+        self.assertEqual(asked, ["승인"], "without word of which card was up, typing approves nothing")
+
+
+class Laps(Case):
+    def test_a_spoken_turn_is_split_into_its_stages(self):
+        lap = {"speech": 100.0, "heard": 104.0, "wait": 1.5, "sent": 104.4, "answer": 107.4}
+        self.assertEqual(talk.lap_record(lap, 108.0), {"at": 108, "kind": "voice", "talk": 2.5, "recognise": 1.5, "deliver": 0.4, "brain": 3.0, "voice": 0.6, "felt": 5.5})
+
+    def test_a_typed_turn_has_no_listening_stages(self):
+        lap = {"typed": 200.0, "sent": 200.2, "answer": 202.2, "filler": 201.0}
+        self.assertEqual(talk.lap_record(lap, 203.0), {"at": 203, "kind": "typed", "deliver": 0.2, "brain": 2.0, "voice": 0.8, "felt": 3.0, "filler": 0.8})
+
+    def test_a_turn_with_a_missing_stage_is_not_recorded(self):
+        self.assertIsNone(talk.lap_record({"speech": 1.0, "heard": 2.0, "wait": 0.5}, 9.0))
+        self.assertIsNone(talk.lap_record({}, 9.0))
+
+    def test_a_whole_turn_writes_one_line_without_any_words(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "latency.jsonl")
+            with unittest.mock.patch.object(talk, "LAPS", path):
+                t = self.talk()
+                t.mode, t.behind, t.order = "listening", lambda work: None, lambda **what: True
+                t.brain.take, t.brain.ask = lambda: None, lambda *a: True
+                t.event({"event": "speech", "over": False})
+                t.event({"event": "heard", "text": "오늘 회의 몇 개야?", "cut": "", "wait": 0.5})
+                t.reply("Two, boss.")
+                t.event({"event": "saying", "text": "Something older."})
+                self.assertFalse(os.path.exists(path), "words that are not the answer do not end the turn")
+                t.event({"event": "saying", "text": "Two, boss."})
+                t.event({"event": "saying", "text": "Two, boss."})
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(sorted(json.loads(lines[0])), ["at", "brain", "deliver", "felt", "kind", "recognise", "talk", "voice"])
+        self.assertNotIn("회의", lines[0])
+
+
+class EngineWait(unittest.TestCase):
+    def test_heard_says_how_long_the_words_took_after_the_owner_stopped(self):
+        converse, told = load("converse"), []
+        c = converse.Conversation("/nonexistent")
+        c.order = lambda line: None
+        with unittest.mock.patch.object(converse, "emit", lambda event, **more: told.append((event, more))):
+            c.settle("오늘 회의 몇 개야", "", True)
+            c.ended_at = converse.time.time() - 2
+            c.settle("오늘 회의 몇 개야", "", True)
+        waits = [more["wait"] for event, more in told if event == "heard"]
+        self.assertEqual(waits[0], 0)
+        self.assertTrue(1.9 <= waits[1] <= 2.5, waits)
+
+
+class Hang(Case):
+    def awake(self):
+        t = self.talk()
+        engine = Engine()
+        engine.kill = engine.terminate
+        t.engine, t.mode, t.engine_at, t.started_at = engine, "standby", talk.time.time(), talk.time.time()
+        return t, engine
+
+    def test_an_engine_that_never_gets_ready_is_ended_and_told(self):
+        t, engine = self.awake()
+        t.mode = "waking"
+        t.tick()
+        self.assertFalse(engine.ended)
+        t.started_at -= talk.WAKING_SECONDS + 1
+        t.tick()
+        self.assertTrue(engine.ended)
+        self.assertTrue(any("음성 엔진" in line for line in self.notes), self.notes)
+
+    def test_an_engine_whose_sound_stops_coming_is_ended_and_told(self):
+        for mode in ("standby", "speaking", "listening"):
+            t, engine = self.awake()
+            t.event({"event": "level", "v": 0})
+            t.mode = mode
+            t.engine_at -= talk.STALL_SECONDS + 1
+            t.tick()
+            self.assertTrue(engine.ended, mode)
+            self.assertTrue(any("음성 엔진" in line for line in self.notes), self.notes)
+
+    def test_an_engine_waiting_for_a_device_is_left_alone(self):
+        t, engine = self.awake()
+        t.event({"event": "level", "v": 0})
+        t.event({"event": "error", "text": "no device"})
+        t.engine_at -= talk.STALL_SECONDS + 1
+        t.tick()
+        self.assertFalse(engine.ended)
+        t, engine = self.awake()
+        t.engine_at -= talk.STALL_SECONDS + 1
+        t.tick()
+        self.assertFalse(engine.ended, "before any sound came, silence is not a stall")
+
+    def test_a_stalled_engine_is_ended_once(self):
+        t, engine = self.awake()
+        ends = []
+        engine.kill = lambda: ends.append(1)
+        t.event({"event": "level", "v": 0})
+        t.engine_at -= talk.STALL_SECONDS + 1
+        t.tick()
+        t.tick()
+        self.assertEqual(ends, [1])
+
+
 class Document(unittest.TestCase):
     FILES = ("jarvis", "jarvis_talk.py", "jarvis_approve.py", "jarvis_gate.py", "jarvis_world.py", "jarvis_spare.py", "jarvis_acp.py", "jarvis_crew.py", "jarvis_rex.py", "jarvis_orca.py", "jarvis_quick.py", "jarvis_desk.py", "converse", "voice")
 
@@ -1152,6 +1306,24 @@ class Document(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "reports", "statemachine.md"), encoding="utf-8") as f:
             stamp = re.search("Code stamp: `(.*?)`", f.read())[1]
         self.assertEqual(stamp, found.hexdigest()[:16], "review reports/statemachine.md, then write the second value into it")
+
+
+class Look(unittest.TestCase):
+    def test_the_screen_keeps_its_sizes_in_one_place(self):
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin", "hologram.swift"), encoding="utf-8") as f:
+            source = f.read()
+        start = source.index("enum Look {")
+        rest = source[:start] + source[source.index("\n}\n", start):]
+        loose = [m.group(0) for m in re.finditer(r"(?<![A-Za-z])(?:size|ofSize): [0-9][0-9.]*|(?:cornerRadius|Pane\(radius): [0-9]+|opacity\(0\.24\)", rest)]
+        self.assertEqual(loose, [], "give the number a name in Look and use the name")
+
+
+class Screen(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("xcrun"), "needs the Swift compiler")
+    def test_card_text_is_split_without_losing_lines(self):
+        here = os.path.dirname(os.path.realpath(__file__))
+        done = subprocess.run([sys.executable, os.path.join(here, "render_ui.py"), "--card"], capture_output=True, text=True, timeout=240)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 class Restart(unittest.TestCase):

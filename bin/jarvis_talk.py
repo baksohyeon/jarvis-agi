@@ -23,6 +23,7 @@ def sessions(folder):
 
 HOLOGRAM = os.path.expanduser("~/.local/share/jarvis-tts/hologram")
 LOG = os.path.expanduser("~/Library/Logs/jarvis.log")
+LAPS = os.path.expanduser("~/.local/share/jarvis-tts/latency.jsonl")
 MAX_LOG_BYTES = 1000000
 MAX_RESTARTS = 5
 RESTART_SECONDS = 600
@@ -56,6 +57,8 @@ KOREAN = {
 STRANGER = "I do not know your voice yet, boss. Please click to approve."
 LOST = "I may have missed that, boss."
 KOREAN[STRANGER] = "아직 보스 목소리를 모릅니다. 승인은 눌러 주세요."
+PRESS = "Please click to approve, boss."
+KOREAN[PRESS] = "승인은 눌러 주세요, 보스."
 KOREAN[LOST] = "방금 말씀을 놓쳤을 수 있습니다, 보스."
 BRIDGES = (("calendar", "Checking your calendar, boss."), ("Slack", "Looking through Slack, boss."), ("Atlassian", "Checking Jira, boss."),
            ("Notion", "Looking in Notion, boss."), ("Web", "Searching the web, boss."), ("", "One moment, boss."))
@@ -68,6 +71,8 @@ PARDON = "Pardon, boss?"
 MUTED_MICROPHONE = "마이크가 꺼져 있습니다. 켜면 다시 듣습니다"
 FOLLOW_SECONDS = 45
 HEARING_SECONDS = 90
+WAKING_SECONDS = 180
+STALL_SECONDS = 20
 WAKE = re.compile(r"(헤이|저기|야|hey|okay|ok)?[ ,]*((?<![가-힣])|(?<=야))([자차짜쟈챠재제저져][ ]?[비삐피빗뷔]|잡이|짭이)[ ]?[스쓰수쑤즈슈]+(야|님|아|씨)?(?![가-힣])[ ,.!?~]*"
                   r"|((hey|okay|ok)[ ,]*)?\b(jarvis|jervis|javis|jarvus)\b[ ,.!?~]*", re.I)
 QUIET_SECONDS = 60
@@ -120,6 +125,19 @@ IRON_MAN = re.compile(r"i\s*(am|'?m)\s*iron\s*man|아이\s*[엠앰]\s*아이언\
 
 BEFORE = r"(?:(?:자비스야?|이거|이걸|그거|그걸|저거|화면|모델|좀|조금|더|다|다시|한번|전부|모두|천천히|빨리|please|now|make|just|can you|the model|it)[\s,]*)*"
 AFTER = r"(?:\s*(?:해|줘|봐|보자|보여|주세요|놔|돌려|it|that|this|the model|bigger|smaller|around|please|now|a bit))*[\s.!~]*"
+
+
+def lap_record(lap, said):
+    if not {"sent", "answer"} <= lap.keys() or not ("typed" in lap or {"speech", "heard"} <= lap.keys()):
+        return None
+    began = lap["typed"] if "typed" in lap else lap["heard"] - lap.get("wait", 0)
+    found = {"at": int(said), "kind": "typed" if "typed" in lap else "voice"}
+    if "typed" not in lap:
+        found.update(talk=began - lap["speech"], recognise=lap.get("wait", 0))
+    found.update(deliver=lap["sent"] - lap.get("heard", began), brain=lap["answer"] - lap["sent"], voice=said - lap["answer"], felt=said - began)
+    if "filler" in lap:
+        found["filler"] = lap["filler"] - lap["sent"]
+    return {key: value if isinstance(value, (int, str)) else round(value, 2) for key, value in found.items()}
 
 
 def order_of(words):
@@ -559,6 +577,8 @@ class Light:
 class Talk:
     def __init__(self, note, aloud=lambda text: None, mind=None):
         self.light, self.aloud, self.beat_at = Light(self.click, lambda text: self.fail(text)), aloud, 0
+        self.started_at, self.engine_at, self.flowing = 0, 0, False
+        self.lap, self.speech_at, self.answer, self.begun = {}, 0, "", None
         self.alarm = lambda text: None    # puts a failure where the owner sees it; the app sets it
         self.restarts, self.said_early, self.saying, self.asked = [], "", "", None
         self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes: None
@@ -612,6 +632,7 @@ class Talk:
         numbers = self.gate.answer(yes, shown, every)
         if not numbers:
             self.note("승인할 내용이 바뀌어 처리하지 않았습니다")
+            self.draw()
             return
         which = ", ".join(map(str, numbers))
         self.note("자비스: 요청 %s번을 %s했습니다" % (which, "승인" if yes else "거절"))
@@ -682,12 +703,21 @@ class Talk:
             elif not own:
                 self.behind(lambda: self.on_answer(what == "approve"))
             else:
-                if not self.brain.answer(card.text, what == "approve"):
+                try:
+                    pressed = self.brain.answer(card.text, what == "approve")
+                except (OSError, subprocess.SubprocessError) as e:
+                    pressed = False
+                    self.fail("승인을 누르지 못했습니다: %s" % e)
+                if not pressed:
                     self.note("승인할 내용이 바뀌어 누르지 않았습니다")
+                    self.draw()
                 self.behind(self.watch)
             return
-        if what == "type":
-            self.behind(lambda: self.typed(ticket))
+        if what == "seen":
+            self.begun = int(ticket) if ticket.isdigit() else None
+            return
+        if what in ("type", "foreign"):
+            self.behind(lambda: self.typed(ticket, what == "type"))
             return
         if what != "click":
             self.on_menu(what)
@@ -704,11 +734,18 @@ class Talk:
             self.mode = "standby"
             self.behind(self.brain.drop)
 
-    def typed(self, text):
+    def typed(self, text, real=True):
         text = " ".join(text.split())
         if not text:
             return
-        self.seen = self.light.ticket if time.time() - self.light.shown_at >= SEEN_SECONDS else 0
+        self.lap = {"typed": time.time()}
+        begun, self.begun = self.begun, None
+        moved = begun != self.light.ticket
+        if (not real or moved) and self.card.text and jarvis_gate.verdict(text) == "approve":
+            self.note("글을 쓰는 동안 승인할 내용이 바뀌어 글로 한 승인은 받지 않습니다" if moved else "실제 키 입력이 아니라서 글로 한 승인은 받지 않습니다")
+            self.light.show(who="jarvis", text=PRESS, ko=KOREAN[PRESS])
+            return
+        self.seen = self.light.ticket if real and not moved and time.time() - self.light.shown_at >= SEEN_SECONDS else 0
         self.brain.drop()
         self.order(hush=True)
         self.quiet_until, self.heard_at, self.called_out = 0, time.time(), False
@@ -719,6 +756,7 @@ class Talk:
             self.pending, self.stopped, self.spoke = True, False, False
             self.note("나: (typed) " + text)
             self.light.show(who="you", text=text, mode=self.look())
+            self.lap["sent"] = time.time()
             if not self.brain.ask(text, "typed"):
                 self.pending = False
                 self.note("말이 전해졌는지 확인하지 못했습니다")
@@ -801,6 +839,7 @@ class Talk:
             if run != self.run or self.engine:
                 return False
             self.heard_at, self.resting, self.knows_owner = time.time(), None, enrolled()
+            self.started_at, self.engine_at, self.flowing = self.heard_at, self.heard_at, False
             self.engine = subprocess.Popen([CONVERSE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1,
                                            env=dict(os.environ, JARVIS_MICROPHONE=self.microphone()))
             threading.Thread(target=self.events, args=(self.engine,), daemon=True).start()
@@ -890,6 +929,7 @@ class Talk:
             if (early and mine == self.watches and seen == self.answers and not self.said_early
                     and squash(early) not in self.recent and self.say(early)):
                 self.said_early, self.spoke = early, True
+                self.answering(early)
                 self.remember(early)
 
     def fill(self, now):
@@ -900,6 +940,8 @@ class Talk:
             if self.pending and not self.spoke and not self.muted and self.mode == "thinking":
                 self.filler = random.choice([f for f in FILLERS if f != self.filler])
                 self.spoke = self.say(self.filler)
+                if self.spoke:
+                    self.lap.setdefault("filler", time.time())
 
     def carry_on(self, now):
         with self.turn:
@@ -959,6 +1001,20 @@ class Talk:
         except (OSError, ValueError):
             return False
 
+    def keep_lap(self, said):
+        found, self.lap = lap_record(self.lap, said), {}
+        if not found:
+            return
+        try:
+            with open(LAPS, "a", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+                f.write(json.dumps(found) + "\n")
+        except OSError as e:
+            self.note("응답 시간을 적지 못했습니다: %s" % e)
+
+    def answering(self, said):
+        if said and "sent" in self.lap and "answer" not in self.lap:
+            self.lap["answer"], self.answer = time.time(), said
+
     def say(self, text):
         said = self.mode not in ("", "waking") and self.order(say=text)
         if said:
@@ -987,6 +1043,8 @@ class Talk:
                 self.rest()
                 return
             self.remember(said)
+            if not self.brain.beating:
+                self.answering(said)
             self.answered_at = time.time() if said else self.answered_at
             english = re.sub(r"(?ms)^\s*KO:.*?(?=^\s*---+\s*$|\Z)", "", text).strip()
             for line in filter(None, (english, ko)):
@@ -1026,7 +1084,18 @@ class Talk:
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
             self.note("둘러보기 실패: %s" % e)
 
+    def stalled(self):
+        now = time.time()
+        if self.mode == "waking":
+            return "음성 엔진이 켜지지 않아 다시 켭니다" if now - self.started_at > WAKING_SECONDS else ""
+        return "음성 엔진이 멈춰서 다시 켭니다" if self.mode and self.flowing and now - self.engine_at > STALL_SECONDS else ""
+
     def tick(self):
+        engine, why = self.engine, self.stalled()
+        if engine and why:
+            self.flowing, self.started_at = False, time.time()
+            self.fail(why)
+            engine.kill()
         if self.brain.block and self.mode in ("", "standby", "listening") and time.time() - self.beat_at > beat_seconds(ERRANDS):
             self.beat_at = time.time()
             threading.Thread(target=self.beat, daemon=True).start()
@@ -1053,6 +1122,15 @@ class Talk:
 
     def event(self, e):
         kind = e["event"]
+        self.engine_at = time.time()
+        if kind in ("level", "error"):
+            self.flowing = kind == "level"
+        elif kind == "speech":
+            self.speech_at = self.engine_at
+        elif kind == "heard":
+            self.lap = {"speech": self.speech_at or self.engine_at, "heard": self.engine_at, "wait": float(e.get("wait") or 0)}
+        elif kind == "saying" and "answer" in self.lap and e.get("text") == self.answer:
+            self.keep_lap(self.engine_at)
         if kind == "speech":
             self.seen = self.light.ticket if time.time() - self.light.shown_at >= SEEN_SECONDS else 0
         if e.get("text", "").startswith("\u0001"):
@@ -1179,6 +1257,7 @@ class Talk:
             self.light.show(who="you", text=better or text)
         if better or better is None and self.brain.ask((("(cut you off at: %s) " % cut[:200]) if cut else "") + text, *(("typed",) if kind == "typed" else ())):
             self.said_at = time.time()
+            self.lap["sent"] = self.said_at
             self.filler_at = self.said_at + FILLER_SECONDS
         else:
             self.pending = False

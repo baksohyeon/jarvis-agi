@@ -138,8 +138,40 @@ def wake(talk, path=None):
     talk.toggle()
 
 
+BREAK = "\u2424"  # a line break inside a record, which has to stay on one line
+
+
+def one_line(text):
+    """A record as one line. What a reply shows below its --- keeps its lines."""
+    cut = re.split(r"(?m)^\s*---+\s*$", text, maxsplit=1) if text.startswith("JARVIS: ") else [text]
+    said = " ".join(cut[0].split())
+    if len(cut) == 1:
+        return said
+    return said + " --- " + BREAK.join(line.rstrip() for line in cut[1].strip("\n").splitlines())
+
+
+def lines_again(panel):
+    """A panel written before line breaks were kept: put back the ones its marks give away."""
+    table = re.search(r"(?:\|[ :]*-{3,}[ :]*)+\|", panel)
+    if table:
+        columns = table[0].count("|") - 1
+        row = r"\|(?:[^|]*\|){%d}" % columns
+        head = re.search("(%s) *$" % row, panel[:table.start()])
+        if head:
+            rows, rest = [head[1], table[0]], panel[table.end():].lstrip()
+            while found := re.match(row, rest):
+                rows.append(found[0])
+                rest = rest[found.end():].lstrip()
+            parts = (lines_again(panel[:head.start()].strip()), "\n".join(rows), lines_again(rest))
+            return "\n".join(p for p in parts if p)
+    for mark, start in ((r"- ", r"- "), (r"\d{1,2}\. ", r"1\. "), (r"> ", r"> "), (r"#{1,4} ", r"#{1,4} ")):
+        if re.match(start, panel) or len(re.findall(" " + mark, panel)) > 1:
+            panel = re.sub(" (?=%s)" % mark, "\n", panel)
+    return panel
+
+
 def chat_card(path=None, turns=24):
-    """지난 대화를 말풍선용 줄로: @d 날짜, @me 주인, @j 자비스(영어<탭>한국어), @n 알림."""
+    """지난 대화를 말풍선용 줄로: @d 날짜, @me 주인, @j 자비스(영어<탭>한국어), @p 자비스가 화면에 보인 것, @n 알림."""
     try:
         with open(path or CONVERSATION, encoding="utf-8", errors="replace") as f:
             rows = f.read().splitlines()[-turns * 3:]
@@ -162,7 +194,17 @@ def chat_card(path=None, turns=24):
         if date != last:
             lines.append("@d|%s|%s" % (clock, date))
             last = date
+        panel = ""
+        if who == "j":
+            english, tab, korean = text.partition("\t")
+            cut = re.split(r"(?:^|\s)---+(?:\s+|%s|$)" % BREAK, english, maxsplit=1)
+            if len(cut) > 1:
+                text, panel = cut[0] + tab + korean, cut[1]
+                if BREAK not in panel:
+                    panel = lines_again(panel).replace("\n", BREAK)
         lines.append("@%s|%s|%s" % (who, clock, text))
+        if panel:
+            lines.append("@p|%s|%s" % (clock, panel))
     return "\n".join(lines)
 
 class Monitor(threading.Thread):
@@ -183,7 +225,7 @@ class Monitor(threading.Thread):
     def note(self, text):
         try:
             with open(CONVERSATION, "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as f:
-                f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), " ".join(text.split())))
+                f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), one_line(text)))
         except OSError as e:
             self.alarm("대화 기록을 쓰지 못합니다: %s" % e)
         self.log = (self.log + [(time.strftime("%H:%M:%S"), " ".join(text.split()))])[-6:]
@@ -334,12 +376,26 @@ def frame(m, t, cols, rows):
 
 
 def test():
+    import tempfile
     twins, manners = {"a": ("rex", "working", ""), "b": ("rex", "working", "")}, Manners()
     manners.news(twins, 0, False)
     assert len(manners.news({k: ("rex", "done", "") for k in twins}, 1, False)[0]) == 1
     waiting = {k: ("rex", "blocked", "") for k in twins}
     manners.news(waiting, 2, False)
     assert len(manners.news(waiting, 3 + PATIENCE_SECONDS, False)[1]) == 1
+    note = one_line("JARVIS: Two  notes, boss.\n---\n| 일 | 상태 |\n|---|---|\n| 배포 |  |\n\n- 하나\n  - 둘")
+    assert note.splitlines() == [note] and note.startswith("JARVIS: Two notes, boss. --- | 일 |"), note
+    assert one_line("나: a\n---\nb") == "나: a --- b"
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8") as f:
+        f.write("12-30 16:05:11 %s\n12-30 16:05:11 네, 보스.\n12-30 16:06:00 JARVIS: Old one. --- **목록** - a - b | x | y | |---|---| | 1 | | 뒤의 말\n12-30 16:07:00 나: 응\n"
+                "12-30 16:07:19 절반입니다. --- 는 표시입니다.\n" % note)
+        f.flush()
+        rows = chat_card(f.name).split("\n")[2:]
+    assert rows == ["@j|16:05|Two notes, boss.\t네, 보스.", "@p|16:05|" + note.split(" --- ")[1],
+                    "@j|16:06|Old one.", "@p|16:06|" + BREAK.join(("**목록**", "- a", "- b", "| x | y |", "|---|---|", "| 1 | |", "뒤의 말")),
+                    "@me|16:07|응", "@n|16:07|절반입니다. --- 는 표시입니다."], rows
+    assert lines_again("- 하나: **가** - 둘 - 셋") == "- 하나: **가**\n- 둘\n- 셋"
+    assert lines_again("a - b 사이") == "a - b 사이"
     jarvis_approve.test()
     jarvis_gate.test()
     jarvis_world.test()

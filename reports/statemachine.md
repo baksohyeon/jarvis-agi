@@ -9,10 +9,10 @@ This file describes the code as it is now: where state lives, which moves are al
 | Regression tests for this file | `~/.local/share/jarvis-tts/bin/python -W ignore test/statemachine_test.py` |
 | Handing work to agents | `/usr/bin/python3 test/crew_test.py` |
 | Every order of events up to length 9 | `/usr/bin/python3 test/statemachine_orders.py 9` |
-| Scripts with their own tests | `bin/jarvis --test`, `bin/jarvis_gate.py --test`, `bin/jarvis_thought.py --test`, `bin/jarvis_interrupt.py --test`, `bin/jarvis_memory.py --test` |
+| Scripts with their own tests | `bin/jarvis --test`, `bin/jarvis_gate.py --test`, `bin/jarvis_thought.py --test`, `bin/jarvis_interrupt.py --test`, `bin/jarvis_memory.py --test`, `bin/jarvis-latency --test` |
 | Result types handled everywhere | `test/types` |
 
-Code stamp: `55f8a314a998965e`
+Code stamp: `f4c009dc0db12e2c`
 
 The stamp is a hash of the files in `Document.FILES` in `test/statemachine_test.py`. When one of them changes, the test fails. Check that the tables below still match the code, correct them, then write the value the test prints.
 
@@ -58,6 +58,7 @@ The stamp is a hash of the files in `Document.FILES` in `test/statemachine_test.
 | `brain.json` (the seated brain, a copy of its entry in `brains.json`), `brain.stopped`, logins | `bin/brain` | stay |
 | `interrupt` (announcement level), `memory.json`, `memory.md` | their scripts | stay |
 | `today.json`, `errands.md` | the brain. An errand is removed only after proof that it is done | stay. Open errands shorten the check from 3 hours to 30 minutes |
+| `latency.jsonl`: one line of numbers per turn answered aloud (talk, recognise, deliver, brain, voice, felt). No words | `Talk.keep_lap`. Read with `bin/jarvis-latency` | stays and grows |
 | An agent's status (`idle`, `working`, `blocked`, `done`, `error`) and its time | the agent's hooks, through Rex `program_status` or Orca `agent list` | with Rex and Orca |
 | An agent's input box: empty, our text, or a person's text | the person, Jarvis, the agent | with that pane |
 | Whisper model (large-v3, or turbo with `JARVIS_WHISPER=turbo`) | environment | fixed when the engine starts |
@@ -69,11 +70,11 @@ The stamp is a hash of the files in `Document.FILES` in `test/statemachine_test.
 | `mode` | before the first line, off, standby, listening, hearing, thinking, speaking, waking, deaf | standard input only | shown awake while Python is off |
 | `approve`, `ticket` | none, or a card with number N | standard input. A button press clears the card in the window first | Python holds a card that the window does not show |
 | `card`, `text`, `who` | shown, hidden | standard input, fade timers, taps | gone before it could be seen |
-| Input field | closed, open | orb click, input tab, menu, Esc, a click elsewhere | synthetic input that approves |
+| Input field | closed, open. A draft stays in the field while it is closed | orb click; the input button opens it and a second press closes it; menu; Esc clears the draft and closes; a click elsewhere closes | synthetic input that approves; a draft lost by closing; a reopened draft that is selected, so that one key replaces it |
 | `muted` (sound) | on, off | the window's button, and `muted` on standard input | differs from `Monitor.muted` |
 | `micMuted`, `ptt`, `holding` | | `mic` on standard input, the talk key | |
 | `barHidden` | shown, hidden | right-click menu. Kept in UserDefaults as `jarvis.hologram.barHidden` | Hidden means no bar, no clicks on it, and panels sit closer to the orb |
-| `hover`, `barUp`, `tight`, `bright` | layout and looks | a 0.05 second timer, the screen brightness check | |
+| `hover`, `barUp`, `tight`, `bright` | layout and looks | a 0.05 second timer; `bright` follows the Mac's light or dark appearance, read every 2 seconds. The window does not read the screen | |
 
 If macOS stops asking for frames, the window draws by its own clock at 60 a second after 0.5 seconds without a frame.
 
@@ -95,6 +96,8 @@ If macOS stops asking for frames, the window draws by its own clock at 60 a seco
 | `listening`, `thinking` | 45 quiet seconds (`tick`) | `standby`. If an answer was awaited, "no answer came" is shown |
 | `listening`, `hearing`, `thinking`, `speaking` | click | `standby` |
 | any awake state | engine exit | `waking`. More than 5 exits in 10 minutes, or a failed restart: `""`, with the reason on screen |
+| `waking` | 180 seconds without `ready` (`tick`) | the engine is ended and the reason shown; then as for an engine exit |
+| any awake state | sound had been coming and no engine event for 20 seconds (`tick`) | the same. An engine that reported an error and waits for a device is left alone |
 | any awake state | toggle | `""`. An engine still starting does not come up |
 | any awake state | typed words | same as spoken `heard`, sent to the brain as `(typed)` |
 | `""` | typed words | stays `""`. The microphone stays off; the hologram shows `thinking` only while the answer is awaited |
@@ -164,9 +167,10 @@ When the brain makes a call that is hard to undo, the hook blocks it and keeps i
 | Way | Rule |
 |---|---|
 | Voice | Only a card that had been up for 1 second when speech began, and only from a known owner's voice |
-| Typing | Only a card that had been up for 1 second. The voice check does not apply |
+| Typing | Only a card that had been up for 1 second, only words typed with real keys, and only if the same card was up when the typing began (the window sends that ticket as `seen` before the words; without it typing approves nothing). The window sends words that did not come from real keys as `foreign`; such an "approve" is refused with "please click", and other words still go to the brain. The voice check does not apply |
 | Click on approve | The ticket must match and the card must have been up for 1 second. The button also checks that the click is a real one |
 | Click on deny | The ticket must match |
+| A press that did not take | If the brain's dialog changed, the key could not be sent, or the request was gone, the card is drawn again, so the window never shows less than Python holds |
 | Card order | the brain's own dialog, then the brain's request, then another agent's window. A lower one comes back after the higher one is answered |
 
 ### Another agent's window (`bin/jarvis_approve.py`)
@@ -296,7 +300,7 @@ A write that times out is not a failure; it may have gone in, so Jarvis watches.
 
 | No. | Invariant | Guarded by |
 |---|---|---|
-| N1 | A key goes only into the question the user saw and answered | `test_click_answers_only_the_question_on_the_hologram`, `test_no_enter_into_an_open_approval`, `test_a_click_does_not_approve_a_card_that_has_only_just_appeared` |
+| N1 | A key goes only into the question the user saw and answered | `test_click_answers_only_the_question_on_the_hologram`, `test_no_enter_into_an_open_approval`, `test_a_click_does_not_approve_a_card_that_has_only_just_appeared`, class `Typing` |
 | N2 | Off means the microphone is off until switched on again. A microphone the owner turned off is not replaced by another | `test_off_while_starting_stays_off` |
 | N3 | One engine and one brain | `test_brain_is_opened_once`, `test_second_jarvis_does_not_start`, `test_one_engine_after_a_crash_and_a_restart_by_hand` |
 | N4 | Jarvis does not stop his own work without a word from the user | `test_words_in_an_answer_are_not_dictation` |
@@ -327,6 +331,7 @@ A write that times out is not a failure; it may have gone in, so Jarvis watches.
 | M10 | A waiting agent is told by voice or by caption | `test_with_the_sound_off_a_waiting_agent_is_shown_instead_of_lost` |
 | M11 | A damaged file kept between runs does not stop the start | `jarvis_interrupt.py --test`, `jarvis_thought.py --test`, `jarvis --test` |
 | M12 | A new window shows what Python holds: card, mode, agents, microphone, sound | class `Restart` in `statemachine_test.py` |
+| M13 | An engine that never gets ready, or stops sending sound, is ended, started again and told | class `Hang` in `statemachine_test.py` |
 
 ## Repeating an action
 
@@ -359,11 +364,10 @@ stateDiagram-v2
 
 ## Open problems
 
-Not fixed. In order of harm. "Driven" means a sub-audit reached it with fakes; "read" means confirmed by reading the code; "guess" means neither.
+Not fixed. In order of harm. "Driven" means a sub-audit reached it with fakes; "read" means confirmed by reading the code; "guess" means neither. The numbers are fixed names; a gap means that problem was fixed.
 
 | No. | Problem | Evidence |
 |---|---|---|
-| P1 | A hang is not noticed, only a death. `waking`, `speaking` and `standby` have no time limit; a stuck model load shows "waking" forever | driven, on the `Talk` side |
 | P2 | A frozen hologram freezes Jarvis: `Light.show` writes to its pipe while holding `Light.lock` | read |
 | P3 | `brain.json` is a copy made when the brain is chosen. Changed hosts or lock settings in `brains.json` after `git pull` do not apply, and `bin/brain --check` says ok | driven, for `hosts` |
 | P4 | An expired login still passes `--check`. `bin/brain NAME` skips sign-in when the login file exists, so it cannot repair it | read |
@@ -371,7 +375,6 @@ Not fixed. In order of harm. "Driven" means a sub-audit reached it with fakes; "
 | P6 | "No microphone" disappears while there is still none: muting and unmuting within 30 seconds leaves the window on standby | driven, in pieces |
 | P7 | While off, if the window shows thinking or speaking, "turn the microphone off" wakes Jarvis | read |
 | P8 | An approval card hides the caption and the card under it, and they expire unseen. The "please click" caption for an unknown voice is never visible | read |
-| P9 | The window clears the card as soon as a button is pressed. If the same question comes again or the key did not take, nothing is shown while voice can still approve | guess |
 | P10 | Speech past 60.8 seconds is dropped. With push to talk, `held` stays true | read |
 | P11 | The fallback without echo cancelling sends zeros while speaking, so long answers log "the microphone is off" | driven, with zeros |
 | P12 | A short key tap during an answer makes the window show listening while he keeps speaking | driven, on the `Talk` side |
@@ -385,5 +388,6 @@ Not fixed. In order of harm. "Driven" means a sub-audit reached it with fakes; "
 | P20 | A failed write of `announced.json` is silent; after a restart the same wait is told again | read |
 | P21 | The gate reads only common command shapes. A command hidden inside a script file is not caught | read |
 | P22 | The time, timers and the agent list are answered on this Mac, so the brain does not know "that timer just now" | by design; the owner decides |
+| P23 | The real-key check on typed words is not measured with a real keyboard or a real synthetic key; it is only type-checked. Text entered without keys (dictation, drag, the emoji picker) counts as not real and cannot approve | read |
 
 Two behaviours are intended and stay: an answer is held back about 2.5 seconds when someone nearby speaks just as it starts, and after the engine dies and returns Jarvis is on standby and must be called by name again.
