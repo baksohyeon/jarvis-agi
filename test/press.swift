@@ -45,6 +45,24 @@ check(writing.isVisible, "one press opens it after that")
 press(x, y)
 press(x, y)
 check(writing.field.stringValue == "내일 회의를", "a syllable still being typed is kept: " + writing.field.stringValue)
+writing.field.stringValue = ""
+let board = NSPasteboard(name: .init("jarvis-test-\(getpid())"))
+writing.pasteboard = board
+writing.folder = NSTemporaryDirectory() + "jarvis-pasted-\(getpid())"
+let dot = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+board.clearContents(); board.setString("글", forType: .string); board.setData(dot.tiffRepresentation!, forType: .tiff)
+check(!writing.attach() && writing.picture == nil, "a clipboard with words pastes as words")
+board.clearContents(); board.setData(dot.tiffRepresentation!, forType: .tiff)
+check(writing.attach() && writing.thumb.image != nil && !writing.thumb.isHidden, "a picture on the clipboard is attached and shown")
+check(writing.field.frame.maxX <= writing.thumb.frame.minX, "and does not lie over the words")
+let kept = writing.keep(writing.picture!)
+let mode = kept.flatMap { try? FileManager.default.attributesOfItem(atPath: $0)[.posixPermissions] as? Int }
+check(mode == 0o600, "it is kept in a file only the owner can read")
+check(kept.flatMap { NSImage(contentsOfFile: $0) } != nil, "which opens as a picture")
+_ = writing.control(writing.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.deleteBackward(_:)))
+check(writing.picture == nil && writing.thumb.isHidden, "deleting in an empty box takes it off")
+try? FileManager.default.removeItem(atPath: writing.folder)
+board.releaseGlobally()
 writing.away()
 let now = NSWorkspace.shared.frontmostApplication
 check(now?.processIdentifier != getpid() && !app.isActive, "this program never comes to the front (\(now?.processIdentifier == front ? "same app in front" : "you moved to \(now?.localizedName ?? "?")"))")

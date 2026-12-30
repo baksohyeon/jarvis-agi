@@ -901,6 +901,21 @@ class Silence(Case):
             self.assertEqual([e["mode"] for e in self.shown if "mode" in e][-1], "thinking")
             self.assertEqual(bool(t.mode), bool(mode), "typing does not switch the microphone on")
 
+    def test_a_pasted_picture_reaches_the_brain_as_a_path_and_never_approves(self):
+        for mode, words in (("listening", "승인"), ("", "승인"), ("standby", "")):
+            t, asked, pressed = self.talk(), [], []
+            t.behind, t.order, t.watch = lambda work: work(), lambda **what: True, lambda: None
+            t.brain.ask = lambda text, kind="voice": asked.append((kind, text)) or True
+            t.brain.drop = t.brain.dictate = lambda: None
+            t.brain.take = lambda: self.fail("dictation must not replace a message with a picture")
+            t.mode, t.on_answer = mode, pressed.append
+            t.card = talk.Card("request", "rm -r build")
+            t.light.ticket, t.light.shown_at = 7, 0
+            for line in ("seen 7", "image /tmp/a b.png", "type " + words):
+                t.click(line.strip())
+            self.assertEqual(asked, [("typed", (words + " [image: /tmp/a b.png]").strip())], mode)
+            self.assertEqual((pressed, t.seen, t.image), ([], 0, ""), mode)
+
     def test_a_typed_question_is_answered_on_screen_when_the_sound_is_off(self):
         for mode in ("standby", ""):
             t, _ = self.typing(mode, muted=True)
@@ -1181,7 +1196,7 @@ class Typing(Case):
     def card_up(self):
         t, pressed, asked = self.talk(), [], []
         t.mode, t.order, t.behind = "listening", lambda **what: True, lambda work: work()
-        t.heard = lambda text, heard, kind: asked.append(text)
+        t.heard = lambda text, heard, kind, image="": asked.append(text)
         real = t.click
         t.click = lambda what="click": pressed.append(what) if what.partition(" ")[0] in ("approve", "deny") else real(what)
         t.card = talk.Card("request", "rm -r build")

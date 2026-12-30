@@ -218,6 +218,14 @@ def bridge(entry):
     return next(line for key, line in BRIDGES if key in names[0]) if names else None
 
 
+def pictured(text, image):
+    return ("%s [image: %s]" % (text, image)).strip() if image else text
+
+
+def noted(text, image):
+    return (text + " (이미지)").strip() if image else text
+
+
 def tmux(*args, check=True):
     return subprocess.run(("tmux", "-L", "jarvis", "-f", "/dev/null") + args, capture_output=True, text=True, timeout=TMUX_SECONDS,
                           stdin=subprocess.DEVNULL, check=check).stdout
@@ -589,7 +597,7 @@ class Talk:
     def __init__(self, note, aloud=lambda text: None, mind=None):
         self.light, self.aloud, self.beat_at = Light(self.click, lambda text: self.fail(text)), aloud, 0
         self.started_at, self.engine_at, self.flowing = 0, 0, False
-        self.lap, self.speech_at, self.answer, self.begun = {}, 0, "", None
+        self.lap, self.speech_at, self.answer, self.begun, self.image = {}, 0, "", None, ""
         self.alarm = lambda text: None    # puts a failure where the owner sees it; the app sets it
         self.restarts, self.said_early, self.saying, self.asked = [], "", "", None
         self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes: None
@@ -732,8 +740,12 @@ class Talk:
         if what == "seen":
             self.begun = int(ticket) if ticket.isdigit() else None
             return
+        if what == "image":
+            self.image = ticket
+            return
         if what in ("type", "foreign"):
-            self.behind(lambda: self.typed(ticket, what == "type"))
+            image, self.image = self.image, ""
+            self.behind(lambda: self.typed(ticket, what == "type", image))
             return
         if what != "click":
             self.on_menu(what)
@@ -750,30 +762,31 @@ class Talk:
             self.mode = "standby"
             self.behind(self.brain.drop)
 
-    def typed(self, text, real=True):
+    def typed(self, text, real=True, image=""):
         text = " ".join(text.split())
-        if not text:
+        if not text and not image:
             return
         self.lap = {"typed": time.time()}
         begun, self.begun = self.begun, None
         moved = begun != self.light.ticket
-        if (not real or moved) and self.card.text and jarvis_gate.verdict(text) == "approve":
+        if not image and (not real or moved) and self.card.text and jarvis_gate.verdict(text) == "approve":
             self.note("글을 쓰는 동안 승인할 내용이 바뀌어 글로 한 승인은 받지 않습니다" if moved else "실제 키 입력이 아니라서 글로 한 승인은 받지 않습니다")
             self.light.show(who="jarvis", text=PRESS, ko=KOREAN[PRESS])
             return
-        self.seen = self.light.ticket if real and not moved and time.time() - self.light.shown_at >= SEEN_SECONDS else 0
+        self.seen = self.light.ticket if real and not moved and not image and time.time() - self.light.shown_at >= SEEN_SECONDS else 0
         self.brain.drop()
         self.order(hush=True)
         self.quiet_until, self.heard_at, self.called_out = 0, time.time(), False
         self.before_speech = self.heard_at
         if self.mode not in ("", "waking"):
-            self.heard(text, "", "typed")
-        elif not self.decided(text, True):
+            self.heard(text, "", "typed", image)
+        elif image or not self.decided(text, True):
             self.pending, self.stopped, self.spoke = True, False, False
-            self.note("나: (typed) " + text)
-            self.light.show(who="you", text=text, mode=self.look())
+            words = noted(text, image)
+            self.note("나: (typed) " + words)
+            self.light.show(who="you", text=words, mode=self.look())
             self.lap["sent"] = time.time()
-            if not self.brain.ask(text, "typed"):
+            if not self.brain.ask(pictured(text, image), "typed"):
                 self.pending = False
                 self.note("말이 전해졌는지 확인하지 못했습니다")
                 self.light.show(who="jarvis", text=LOST, mode=self.look())
@@ -1229,11 +1242,11 @@ class Talk:
                 self.order(words=text)
             time.sleep(.15)
 
-    def heard(self, text, cut, kind="voice"):
+    def heard(self, text, cut, kind="voice", image=""):
         self.filler_at = 0
         if IRON_MAN.search(text):
             self.light.show(flare=True)
-        asked = called(text)
+        asked = None if image else called(text)
         if asked == "":
             self.mode = "listening"
             self.light.show(who="you", text=text)
@@ -1243,13 +1256,14 @@ class Talk:
             self.behind(self.dictate)
             self.keep_waiting()
             return
-        self.light.show(who="you", text=text)
+        words = noted(text, image)
+        self.light.show(who="you", text=words)
         mark = "나: (typed) " if kind == "typed" else "나: "
-        if self.decided(asked or text, kind == "typed"):
+        if not image and self.decided(asked or text, kind == "typed"):
             self.behind(self.dictate)
             return
         self.mode = "listening"
-        if STOP.match((asked or text).strip()):
+        if not image and STOP.match((asked or text).strip()):
             self.pending, self.stopped, self.quiet_until = False, True, time.time() + QUIET_SECONDS
             self.order(hush=True)
             self.note(mark + text)
@@ -1257,7 +1271,7 @@ class Talk:
             self.brain.interrupt()
             self.behind(self.dictate)
             return
-        order = gesture(text)
+        order = not image and gesture(text)
         if order and lab(order):
             self.note(mark + text)
             self.brain.drop()
@@ -1270,12 +1284,12 @@ class Talk:
         self.mode = "thinking" if self.pending else "listening"
         if asked and WAKE_UP.search(asked):
             self.light.show(flare=True)
-        better = self.brain.take()
+        better = None if image else self.brain.take()
         self.behind(self.watch)
-        self.note(mark + (better or text))
+        self.note(mark + (better or words))
         if better is not None:
             self.light.show(who="you", text=better or text)
-        if better or better is None and self.brain.ask((("(cut you off at: %s) " % cut[:200]) if cut else "") + text, *(("typed",) if kind == "typed" else ())):
+        if better or better is None and self.brain.ask((("(cut you off at: %s) " % cut[:200]) if cut else "") + pictured(text, image), *(("typed",) if kind == "typed" else ())):
             self.said_at = time.time()
             self.lap["sent"] = self.said_at
             self.filler_at = self.said_at + FILLER_SECONDS

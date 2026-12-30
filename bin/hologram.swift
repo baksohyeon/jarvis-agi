@@ -880,7 +880,16 @@ struct Line2: View {
 }
 var headless = false
 final class Writing: LitPanel, NSTextFieldDelegate {
-    let field = NSTextField()
+    let field = NSTextField(), thumb = NSImageView()
+    var pasteboard = NSPasteboard.general
+    var folder = NSHomeDirectory() + "/.local/share/jarvis-tts/pasted"
+    var picture: Data? {
+        didSet {
+            thumb.image = picture.flatMap(NSImage.init(data:))
+            thumb.isHidden = picture == nil
+            field.frame.size.width = picture == nil ? 310 : 266
+        }
+    }
     override var canBecomeKey: Bool { !headless }
     init() {
         super.init(contentRect: .init(x: 0, y: 0, width: 380, height: 46), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -896,7 +905,10 @@ final class Writing: LitPanel, NSTextFieldDelegate {
         field.font = .systemFont(ofSize: Look.large, weight: .medium); field.textColor = .white
         field.cell?.usesSingleLineMode = true; field.cell?.isScrollable = true
         field.delegate = self
-        root.addSubview(glass); root.addSubview(field)
+        thumb.frame = .init(x: 300, y: 7, width: 32, height: 32)
+        thumb.imageScaling = .scaleProportionallyUpOrDown; thumb.isHidden = true
+        thumb.setAccessibilityLabel("붙여넣은 이미지")
+        root.addSubview(glass); root.addSubview(field); root.addSubview(thumb)
         contentView = root
     }
     func open() {
@@ -931,14 +943,38 @@ final class Writing: LitPanel, NSTextFieldDelegate {
         guard let event = NSApp.currentEvent, event.type == .keyDown, let made = event.cgEvent else { return false }
         return made.getIntegerValueField(.eventSourceUnixProcessID) == 0
     }
+    func attach() -> Bool {
+        guard pasteboard.string(forType: .string) == nil, let kind = pasteboard.availableType(from: [.png, .tiff]), let data = pasteboard.data(forType: kind),
+              let png = kind == .png ? data : NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) else { return false }
+        picture = png
+        return true
+    }
+    func keep(_ png: Data) -> String? {
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let path = folder + "/" + UUID().uuidString + ".png"
+        let file = Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard file >= 0 else { return nil }
+        do { try FileHandle(fileDescriptor: file, closeOnDealloc: true).write(contentsOf: png) } catch { return nil }
+        return path
+    }
     func send() {
+        let path = picture.flatMap(keep)
+        if picture != nil && path == nil {
+            state.who = "jarvis"; state.text = "이미지를 저장하지 못했습니다"; state.textAt = Date()
+            fade(state.textAt, after: 6)
+            return
+        }
         let words = field.stringValue.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         let word = foreign || !byHand ? "foreign " : "type "
         let ticket = begun ?? state.ticket
         field.stringValue = ""
         foreign = false
         begun = nil
-        if !words.isEmpty { say("seen \(ticket)"); say(word + words) }
+        picture = nil
+        if words.isEmpty && path == nil { return }
+        say("seen \(ticket)")
+        if let path { say("image " + path) }
+        say(word + words)
     }
     func controlTextDidChange(_ note: Notification) {
         if field.stringValue.isEmpty { foreign = false; begun = nil; return }
@@ -947,13 +983,15 @@ final class Writing: LitPanel, NSTextFieldDelegate {
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         if command == #selector(NSResponder.insertNewline(_:)) { textView.unmarkText(); send(); return true }
-        if command == #selector(NSResponder.cancelOperation(_:)) { field.stringValue = ""; foreign = false; begun = nil; away(); return true }
+        if command == #selector(NSResponder.cancelOperation(_:)) { field.stringValue = ""; foreign = false; begun = nil; picture = nil; away(); return true }
+        if command == #selector(NSResponder.deleteBackward(_:)), field.stringValue.isEmpty, picture != nil { picture = nil; return true }
         return false
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let edits: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)), "a": #selector(NSResponder.selectAll(_:))]
         // as the layout types it with command held: a Korean layout ignoring modifiers gives ㅍ for V
         if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command, let key = event.characters(byApplyingModifiers: .command)?.lowercased(), let edit = edits[key] {
+            if key == "v" && attach() { return true }
             return NSApp.sendAction(edit, to: nil, from: self)
         }
         return super.performKeyEquivalent(with: event)
@@ -1106,7 +1144,7 @@ DispatchQueue.global().async {
             if let quiet = e["muted"] as? Bool { state.muted = quiet }
             if let m = e["mode"] as? String, m != state.mode {
                 state.mode = m
-                if m == "hearing", writing.isVisible, writing.field.stringValue.isEmpty { writing.away() }
+                if m == "hearing", writing.isVisible, writing.field.stringValue.isEmpty, writing.picture == nil { writing.away() }
             }
             if let t = e["text"] as? String {
                 state.who = e["who"] as? String ?? "jarvis"
