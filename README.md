@@ -51,12 +51,12 @@ Jarvis needs none of these. Everything above works without them.
 
 | With / 있으면 | You also get / 더 되는 것 |
 |---|---|
-| [Rex](https://www.superlogical.com/rex) or [Orca](https://github.com/stablyai/orca) / Rex 또는 Orca | Approval requests from your other coding agents show up in Jarvis. Lights around the sphere show which agents are working and which one is waiting for you / 다른 코딩 에이전트의 승인 요청이 자비스에 뜹니다. 구체 둘레의 빛으로 일하는 에이전트와 나를 기다리는 에이전트가 보입니다 |
-| [Rex](https://www.superlogical.com/rex) | Ask Jarvis to list your agents, start one, hand a task to one, or read what it last wrote / 자비스에게 말로 에이전트 목록 보기, 새로 띄우기, 일 맡기기, 최근 출력 읽기를 시킬 수 있습니다 |
-| [Orca](https://github.com/stablyai/orca) | Resident bots appear as stars on the sphere / 상주 봇이 구체 위의 별로 보입니다 |
+| A terminal multiplexer or ADE. Built in today: [Rex](https://www.superlogical.com/rex) and [Orca](https://github.com/stablyai/orca) / 터미널 멀티플렉서나 ADE. 지금 들어 있는 것은 Rex와 Orca | Approval requests from your other coding agents show up in Jarvis. Lights around the sphere show which agents are working and which one is waiting for you / 다른 코딩 에이전트의 승인 요청이 자비스에 뜹니다. 구체 둘레의 빛으로 일하는 에이전트와 나를 기다리는 에이전트가 보입니다 |
+| Rex, on top of that / Rex면 추가로 | Ask Jarvis to list your agents, start one, hand a task to one, or read what it last wrote / 자비스에게 말로 에이전트 목록 보기, 새로 띄우기, 일 맡기기, 최근 출력 읽기를 시킬 수 있습니다 |
+| Orca, on top of that / Orca면 추가로 | Resident bots appear as stars on the sphere / 상주 봇이 구체 위의 별로 보입니다 |
 
-Use another terminal or agent manager? It can be added the same way. See Contributing.
-다른 터미널이나 에이전트 관리 도구를 쓰나요? 같은 방식으로 추가할 수 있습니다. 기여하기를 보세요.
+Use Amp, T3 Code or another ADE? Ask your agent to connect it. The models are `bin/jarvis_approve.py` for approvals, `bin/jarvis_world.py` for the lights and `bin/jarvis_rex.py` for handing work over.
+Amp, T3 Code 등 다른 ADE를 쓰나요? 에이전트에게 연결해 달라고 시키세요. 본보기는 승인의 `bin/jarvis_approve.py`, 빛의 `bin/jarvis_world.py`, 일 맡기기의 `bin/jarvis_rex.py`입니다.
 
 ## Looks / 시안
 
