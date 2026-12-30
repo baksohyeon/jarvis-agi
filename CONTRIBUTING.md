@@ -19,6 +19,7 @@ bin/converse --test
 python3 bin/jarvis_gate.py --test
 python3 test/acp_test.py
 python3 test/brain_test.py
+python3 test/crew_test.py
 python3 test/desk_test.py
 python3 test/seal_test.py
 test/types

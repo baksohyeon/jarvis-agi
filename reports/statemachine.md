@@ -48,7 +48,7 @@ stateDiagram-v2
 | 승인 호출 | `Asked` \| `OwnHeld(run)` \| `Licensed(until)` | 한 호출이 대기이면서 허가 |
 | 창의 모드 | `hologram.swift`의 `enum Mode` | 없는 모드 |
 
-타입이 아니라 시험이 지키는 것: `listening`이면서 `AWAITING`인 상태는 사건 하나를 처리하는 동안에만 있다(`test/statemachine_swift.py`가 사건 경계에서 0인지 센다). 카드와 번호(ticket)는 `drawing` 잠금으로 함께 바뀌고 함께 읽는다.
+타입이 아니라 시험이 지키는 것: `listening`이면서 `AWAITING`인 상태는 사건 하나를 처리하는 동안에만 있다. 카드와 번호(ticket)는 `drawing` 잠금으로 함께 바뀌고 함께 읽는다.
 
 상태를 바꾸는 곳은 `step(상태, 사건)` 하나이고 한 잠금 안에서 돈다. 화면과 엔진에 알리는 일은 그 잠금 밖에서 한다. 사건마다의 다른 일(말하기, 두뇌에 보내기)은 `Talk`의 처리기에 있다.
 
@@ -164,7 +164,7 @@ Rex와 Orca의 에이전트에게 넘기는 것은 승인이 필요 없다. 결�
 | 봉인한 두뇌가 주인의 로그인을 빌려 쓰기 | 주인 계정에 연결된 것들이 따라온다 |
 | 창이 화면 밝기를 읽어 밝은 모양으로 바꾸기 | 주인이 원하지 않았다. Mac의 밝기 설정만 따른다 |
 
-`bin/talk_state.swift`는 같은 머신의 Swift 모델이고 실행에는 쓰지 않는다. `Talk`의 전이를 고치면 함께 고친다(`CONTRIBUTING.md`). 답 경로의 모델은 `test/Reply.tla`.
+답 경로의 모델은 `test/Reply.tla`.
 
 ## 알고 있는 빈틈
 

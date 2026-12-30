@@ -57,7 +57,7 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 ## Settings
 
 - Character and rules: `jarvis.md`
-- What it knows about the user: `jarvis-notes.md`
+- What it knows about the user: `jarvis-notes.md`. With the direct connection, earlier versions are kept in `~/.local/share/jarvis-tts/notes-backup/`.
 - Lighter speech recognition for a small Mac: quit Jarvis, then `open --env JARVIS_WHISPER=turbo ~/Applications/Jarvis.app`. It understands Korean less well.
 - With the direct connection, a separate account for Jarvis: sign in once with `CLAUDE_CONFIG_DIR=~/.local/share/jarvis-tts/claude claude` in this folder, and trust the folder.
 - Other looks, and how to design a new one with several agents: `looks/README.md`
