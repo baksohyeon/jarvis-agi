@@ -51,8 +51,8 @@ Jarvis needs none of these. Everything above works without them.
 
 | With / 있으면 | You also get / 더 되는 것 |
 |---|---|
-| [Rex](https://www.superlogical.com/rex/docs) or [Orca](https://github.com/stablyai/orca) / Rex 또는 Orca | Approval requests from your other coding agents show up in Jarvis. Lights around the sphere show which agents are working and which one is waiting for you / 다른 코딩 에이전트의 승인 요청이 자비스에 뜹니다. 구체 둘레의 빛으로 일하는 에이전트와 나를 기다리는 에이전트가 보입니다 |
-| [Rex](https://www.superlogical.com/rex/docs) | Ask Jarvis to list your agents, start one, hand a task to one, or read what it last wrote / 자비스에게 말로 에이전트 목록 보기, 새로 띄우기, 일 맡기기, 최근 출력 읽기를 시킬 수 있습니다 |
+| [Rex](https://www.superlogical.com/rex) or [Orca](https://github.com/stablyai/orca) / Rex 또는 Orca | Approval requests from your other coding agents show up in Jarvis. Lights around the sphere show which agents are working and which one is waiting for you / 다른 코딩 에이전트의 승인 요청이 자비스에 뜹니다. 구체 둘레의 빛으로 일하는 에이전트와 나를 기다리는 에이전트가 보입니다 |
+| [Rex](https://www.superlogical.com/rex) | Ask Jarvis to list your agents, start one, hand a task to one, or read what it last wrote / 자비스에게 말로 에이전트 목록 보기, 새로 띄우기, 일 맡기기, 최근 출력 읽기를 시킬 수 있습니다 |
 | [Orca](https://github.com/stablyai/orca) | Resident bots appear as stars on the sphere / 상주 봇이 구체 위의 별로 보입니다 |
 
 Use another terminal or agent manager? It can be added the same way. See Contributing.
