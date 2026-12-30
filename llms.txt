@@ -14,7 +14,7 @@
 8. Offer to enrol the user's voice. See "Owner". Without this step Jarvis obeys anyone it hears, and takes approval only by click or typing.
 9. Ask the user to say "Jarvis, what time is it?" Check the answer in `~/.local/share/jarvis-tts/conversation.log`. Do not report success before you see it there.
 
-Memory use was about 9 GB on an M4 Max with 64 GB. Smaller Macs are not measured.
+Memory use, measured on an M4 Max with 64 GB right after start: about 9 GB with the default speech recognition, about 6 GB with the lighter one (see "Settings"). The voice takes about 3 GB of either. Smaller Macs are not measured.
 
 ## Brain
 
