@@ -680,6 +680,11 @@ class Talk:
         if self.mode == "listening" and self.pending:
             self.mode = "thinking"
 
+    def keep_waiting(self):
+        if self.mode == "listening" and self.pending:
+            self.await_answer()
+            self.behind(self.watch)
+
     def click(self, what="click"):
         what, _, ticket = what.partition(" ")
         if what in ("talk", "release"):
@@ -798,6 +803,7 @@ class Talk:
         self.held = True
         if self.mode == "standby":
             self.mode = "listening"    # the key is as good as his name
+            self.keep_waiting()
         self.heard_at = self.before_speech = time.time()
         self.quiet_until, self.called_out, self.company = 0, False, False
         self.order(mic="held")
@@ -981,6 +987,7 @@ class Talk:
                 if not self.pending:
                     self.spoke, self.reports, self.hints = False, 0, 0
                 self.pending, self.stopped = True, False
+                self.keep_waiting()
 
     def remember(self, said):
         self.recent = (self.recent + [squash(said)])[-8:]
@@ -1223,6 +1230,7 @@ class Talk:
             self.note("JARVIS: " + answer)
             self.order(**({"say": answer} if not self.muted else {}))
             self.behind(self.dictate)
+            self.keep_waiting()
             return
         self.light.show(who="you", text=text)
         mark = "나: (typed) " if kind == "typed" else "나: "
@@ -1243,6 +1251,7 @@ class Talk:
             self.note(mark + text)
             self.brain.drop()
             self.behind(self.dictate)
+            self.keep_waiting()
             return
         sent = self.brain.recording and len(self.brain.typed) > self.brain.mark
         if not sent:

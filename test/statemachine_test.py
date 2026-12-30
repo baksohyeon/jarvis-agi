@@ -931,6 +931,26 @@ class Silence(Case):
         self.assertEqual(t.mode, "thinking", "waiting for an answer is never shown as listening")
         self.assertIn(t.watch, self.later)
 
+    def test_a_pending_answer_survives_what_shows_listening(self):
+        def press(t):
+            t.input, t.mode = "ptt", "standby"
+            t.press()
+        ways = {"name": lambda t: t.heard("자비스", ""), "screen action": lambda t: t.heard("크게", ""),
+                "recorded question": lambda t: t.written(False), "talk key": press}
+        lab, talk.lab = talk.lab, lambda order: True
+        self.addCleanup(setattr, talk, "lab", lab)
+        for way, act in ways.items():
+            with self.subTest(way):
+                t, told = self.awake(), []
+                t.alarm, t.brain.working = told.append, lambda: False
+                t.pending = way != "recorded question"
+                act(t)
+                self.assertEqual((t.mode, t.pending), ("thinking", True))
+                self.assertIn(t.watch, self.later)
+                t.heard_at -= talk.FOLLOW_SECONDS + 1
+                t.tick()
+                self.assertEqual((t.mode, len(told)), ("standby", 1), "giving up is told")
+
 
 class Sessions(unittest.TestCase):
     def test_jarvis_is_not_tied_to_the_pane_that_started_it(self):
