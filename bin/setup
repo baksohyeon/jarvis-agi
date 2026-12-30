@@ -108,6 +108,25 @@ snapshot_download(sys.argv[1], revision=sys.argv[2], allow_patterns=["metal-int4
   spare_there || die "예비 두뇌의 파일이 빠져 있습니다"
   echo "예비 두뇌를 갖췄습니다. 인터넷이 끊기면 대신 대답합니다"
 }
+STORE=$HOME_TTS/beads
+errand_bd() { BEADS_DIR="$STORE/.beads" BD_DISABLE_METRICS=1 bd "$@"; }
+errands_there() { errand_bd list --json >/dev/null 2>&1; }
+errands_store() {
+  local old=$HOME_TTS/errands.md line title
+  if ! errands_there; then
+    mkdir -p "$STORE"
+    (cd "$STORE" && env -u BEADS_DIR BD_DISABLE_METRICS=1 bd init --prefix errand --non-interactive --skip-agents --skip-hooks >/dev/null) && errands_there ||
+      die "할 일 저장소를 만들지 못했습니다: $STORE"
+  fi
+  [[ -f $old ]] || return 0
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ $line == "- "* ]] || continue
+    title=$(cut -s -d'|' -f2 <<<"$line" | sed 's/^ *//; s/ *$//')
+    errand_bd create --title "${title:-${line#- }}" --notes "${line#- }" >/dev/null || die "할 일을 옮기지 못했습니다. $old 는 그대로 있습니다"
+  done <"$old"
+  cat "$old" >>"$old.moved" && rm "$old"
+  echo "errands.md의 할 일을 $STORE 로 옮겼습니다. 원래 파일: $old.moved"
+}
 bad=0
 ok() { printf '  ok   %s\n' "$1"; }
 no() { printf '  없음 %s\n' "$1"; bad=1; }
@@ -119,7 +138,8 @@ check() {
   [[ $(uname -m) == arm64 ]] && ok "Apple Silicon" || no "Apple Silicon Mac이 필요합니다"
   has uv "brew install uv"; has ffmpeg "brew install ffmpeg"
   if [[ -e $HOME_TTS/brain.json ]]; then "$HERE/brain" --check || bad=1
-  else has tmux "brew install tmux"; has claude "Claude Code. Codex나 Grok을 쓰려면 setup --brain 이름"; fi
+  else has tmux "brew install tmux"; has claude "Claude Code. Codex나 Grok을 쓰려면 setup --brain 이름"; has bd "brew install beads"
+    if errands_there; then ok "할 일 저장소"; else no "할 일 저장소 ($HERE/setup 을 실행)"; fi; fi
   if xcrun --find swiftc >/dev/null 2>&1; then ok swiftc; else no "swiftc (xcode-select --install)"; fi
   local file path sum size url name repo revision files pins
   for file in "${FILES[@]}"; do
@@ -173,11 +193,12 @@ chosen=
 if [[ ${1:-} == --brain && -n ${2:-} && $# -eq 2 ]]; then chosen=$2
 elif (($#)); then die "사용법: setup [--check | --spare | --brain 이름 | --voice 견본.wav '견본에서 말하는 문장']"; fi
 needs=(uv ffmpeg)
-[[ -n $chosen || -e $HOME_TTS/brain.json ]] || needs+=(tmux)
-for need in "${needs[@]}"; do command -v "$need" >/dev/null || die "먼저 설치하세요: brew install $need"; done
+[[ -n $chosen || -e $HOME_TTS/brain.json ]] || needs+=(tmux bd)
+for need in "${needs[@]}"; do command -v "$need" >/dev/null || die "먼저 설치하세요: brew install ${need/#bd/beads}"; done
 xcrun --find swiftc >/dev/null 2>&1 || die "먼저 설치하세요: xcode-select --install"
 mkdir -p "$HOME_TTS/voices" "$HOME_TTS/voice"
 [[ -z $chosen ]] || "$HERE/brain" "$chosen"
+! command -v bd >/dev/null || errands_store
 
 [[ -x $HOME_TTS/bin/python ]] || uv venv --allow-existing --python 3.12 "$HOME_TTS"
 if ! installed "$HOME_TTS/bin/python" "${PACKAGES[@]}"; then

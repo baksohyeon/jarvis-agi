@@ -32,6 +32,8 @@ Jarvis is vendor neutral. The coding agent you already use becomes its brain: Co
   대기 중에 알림처럼 스스로 말한 뒤에는 이름을 부르지 않아도 잠시 듣습니다.
 - To hide the bar under the hologram, right-click the hologram. The other settings are there too.
   홀로그램 아래 막대는 홀로그램을 오른쪽 클릭하면 숨길 수 있습니다. 다른 설정도 거기에 있습니다.
+- What it cannot finish right away, it keeps as errands in a to-do store of its own ([beads](https://github.com/gastownhall/beads), with Claude Code). After updating an older install, run `bin/setup` again.
+  바로 끝내지 못한 부탁은 자비스만의 할 일 저장소([beads](https://github.com/gastownhall/beads), Claude Code 두뇌)에 남깁니다. 예전에 설치했다면 업데이트 뒤 `bin/setup`을 다시 실행하세요.
 - Jarvis can keep answering without the internet. Ask your agent to install the spare brain (16 GB).
   인터넷이 끊겨도 대답하게 할 수 있습니다. 에이전트에게 예비 두뇌를 설치해 달라고 하세요(16GB).
 - Mute the microphone with the bar under the hologram or Ctrl+Option+M. To speak only while you hold a key, right-click the hologram, choose 눌러서 말하기, and hold Ctrl+Option+T.

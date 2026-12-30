@@ -2,7 +2,19 @@
 cat > /dev/null
 battery=$(pmset -g batt | sed -n 's/.*[^0-9]\([0-9]*%\); \([a-zA-Z ]*\);.*/\1 \2/p' | head -1)
 disk=$(df -H / | awk 'NR == 2 { print $4 "B" }')
-errands=$(grep '^- ' "${JARVIS_ERRANDS:-$HOME/.local/share/jarvis-tts/errands.md}" 2>/dev/null | head -8 | tr '\n' ';' | tr -d '"\\\000-\037' | cut -c1-900)
+store=${JARVIS_ERRANDS:-$HOME/.local/share/jarvis-tts/beads}
+errands=$(BEADS_DIR="$store/.beads" BD_DISABLE_METRICS=1 bd list --json --limit 0 2>/dev/null | python3 -I -c '
+import json, sys
+try:
+    rows = json.load(sys.stdin)
+except ValueError:
+    print("UNREADABLE (run bin/setup)")
+else:
+    if rows:
+        print(f"{len(rows)} (bd show ID for details): " + "; ".join(r["id"] + " " + r["title"][:40] for r in rows))
+    else:
+        print("none")
+' | tr -d '"\\\000-\037')
 facts=$(tr -d '"\\\n\t' < "$HOME/.local/share/jarvis-tts/now.txt" 2>/dev/null)
 printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Facts now: %s. Battery %s. Free disk %s. %s Open errands: %s"}}\n' \
-  "$(LC_ALL=C date '+%A %Y-%m-%d %H:%M')" "$battery" "$disk" "$facts" "${errands:-none}"
+  "$(LC_ALL=C date '+%A %Y-%m-%d %H:%M')" "$battery" "$disk" "$facts" "${errands:-UNREADABLE}"

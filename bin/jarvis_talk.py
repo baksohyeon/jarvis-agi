@@ -1,4 +1,4 @@
-import ast, json, os, random, re, shlex, subprocess, tempfile, threading, time, uuid, difflib, unicodedata, shutil
+import ast, json, os, random, re, shlex, subprocess, sys, tempfile, threading, time, uuid, difflib, unicodedata, shutil
 from typing import NamedTuple
 import jarvis_acp, jarvis_approve, jarvis_gate, jarvis_memory, jarvis_seal, jarvis_spare
 
@@ -31,7 +31,8 @@ TMUX_SECONDS = 20
 SLOW_SECONDS = 3
 MAX_WATCH_FAULTS = 3
 BEAT_SECONDS, ERRAND_BEAT_SECONDS = 3 * 3600, 1800
-ERRANDS = os.path.expanduser("~/.local/share/jarvis-tts/errands.md")
+ERRANDS = os.path.expanduser("~/.local/share/jarvis-tts/beads")
+errands_seen = {}
 AWAY_SECONDS = 600
 PERSONA = os.path.expanduser("~/.local/share/jarvis-tts/persona.md")
 LAB = os.path.join(HOME, "bin", "lab")
@@ -91,11 +92,17 @@ def open_question(screen):
 
 
 def beat_seconds(errands):
-    try:
-        with open(errands, encoding="utf-8") as f:
-            return ERRAND_BEAT_SECONDS if any(line.startswith("- ") for line in f) else BEAT_SECONDS
-    except OSError:
-        return BEAT_SECONDS
+    at, seconds = errands_seen.get(errands, (0, BEAT_SECONDS))
+    if time.time() - at > 60:
+        env = dict(os.environ, BEADS_DIR=os.path.join(errands, ".beads"), BD_DISABLE_METRICS="1")
+        try:
+            out = subprocess.run(["bd", "list", "--json", "--limit", "1"], capture_output=True, text=True, env=env, timeout=10, check=True).stdout
+            seconds = ERRAND_BEAT_SECONDS if json.loads(out) else BEAT_SECONDS
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"errands unreadable: {error}", file=sys.stderr, flush=True)
+            seconds = BEAT_SECONDS
+        errands_seen[errands] = (time.time(), seconds)
+    return seconds
 
 
 def early_part(screen):
@@ -272,10 +279,10 @@ class Brain:
             f.write(persona)
         os.chmod(PERSONA, 0o600)
         tmux("kill-server", check=False)
-        env = [x for k in ("REX_BLOCK", "REX_SERVER", "REX_SESSION", "CLAUDECODE") for x in ("-u", k)]
+        env = [x for k in ("REX_BLOCK", "REX_SERVER", "REX_SESSION", "CLAUDECODE", "BEADS_DIR") for x in ("-u", k)]
         own = account()
         env += ["CLAUDE_CONFIG_DIR=" + own] if own else []
-        tmux("new-session", "-d", "-s", "brain", "-x", "220", "-y", "70", "-c", HOME, "env", *env, "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "claude", "--model", "sonnet", "--effort", "low",
+        tmux("new-session", "-d", "-s", "brain", "-x", "220", "-y", "70", "-c", HOME, "env", *env, "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "BD_DISABLE_METRICS=1", "claude", "--model", "sonnet", "--effort", "low",
              "--setting-sources", "", "--disallowedTools", "AskUserQuestion", "--permission-mode", "auto", "--settings", SETTINGS, "--mcp-config", BEAR, "--session-id", session, "--append-system-prompt-file", PERSONA)
         self.block, self.recording = "brain", False
         threading.Thread(target=self.follow, args=(os.path.join(sessions(own), session + ".jsonl"), self.block), daemon=True).start()
@@ -1734,13 +1741,27 @@ def test_first_start():
 
 
 def test_errands():
-    with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as f:
-        assert beat_seconds(f.name) == BEAT_SECONDS == beat_seconds(f.name + ".missing")
-        f.write('- 2026-12-29 | "전화" \\ 확인 | next: now | done when: answered\n')
-        f.flush()
-        assert beat_seconds(f.name) == ERRAND_BEAT_SECONDS
-        out = subprocess.run([os.path.join(HERE, "jarvis-now")], input="{}", capture_output=True, text=True, env=dict(os.environ, JARVIS_ERRANDS=f.name)).stdout
-        assert "Open errands: - 2026-12-29 | 전화" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    def facts(store):
+        out = subprocess.run([os.path.join(HERE, "jarvis-now")], input="{}", capture_output=True, text=True, env=dict(os.environ, JARVIS_ERRANDS=store)).stdout
+        return json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+    with tempfile.TemporaryDirectory() as store:
+        env = dict(os.environ, BEADS_DIR=os.path.join(store, ".beads"), BD_DISABLE_METRICS="1")
+
+        def bd(*args):
+            subprocess.run(["bd", *args], cwd=store, env=env, capture_output=True, check=True)
+
+        assert "Open errands: UNREADABLE" in facts(store) and beat_seconds(store) == BEAT_SECONDS
+        subprocess.run(["bd", "init", "--prefix", "t", "--non-interactive", "--skip-agents", "--skip-hooks"], cwd=store, capture_output=True, check=True,
+                       env={k: v for k, v in env.items() if k != "BEADS_DIR"})
+        errands_seen.clear()
+        assert beat_seconds(store) == BEAT_SECONDS
+        assert "Open errands: none" in facts(store)
+        bd("create", "--title", '"전화" \\ 확인')
+        errands_seen.clear()
+        assert beat_seconds(store) == ERRAND_BEAT_SECONDS
+        assert "전화  확인" in facts(store)
+
 
 
 def test():

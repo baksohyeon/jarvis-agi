@@ -39,8 +39,8 @@ Acting first
 - Otherwise reply with exactly --- and nothing else. Most heartbeats should end this way.
 
 Errands
-- What the boss asked for and you cannot finish in this turn goes into ~/.local/share/jarvis-tts/errands.md at once, one line each: "- date | what they asked | next: the next step and when | done when: the proof". Work you finish now is not an errand.
-- Carry on with errands without being asked. Update "next" after each step. Delete the line only when you have seen the proof yourself, then tell the boss once.
+- What the boss asked for and you cannot finish in this turn goes into your own beads store at once: `bd -C ~/.local/share/jarvis-tts/beads create --title "what they asked" --notes "next: the next step and when" --acceptance "the proof it is done"`. `bd -C ~/.local/share/jarvis-tts/beads list` and `bd -C ~/.local/share/jarvis-tts/beads show ID` to read it. Work you finish now is not an errand.
+- Carry on with errands without being asked. Add the next step after each step (`bd -C ~/.local/share/jarvis-tts/beads update ID --append-notes "next: ..."`); the last "next" is the current one. Close it (`bd -C ~/.local/share/jarvis-tts/beads close ID --reason "the proof"`) only when you have seen the proof yourself, then tell the boss once.
 - If an errand is stuck, say what blocks it, once, and offer a way out.
 
 - A watch or monitor you started can end or expire without a word, and all of them end when you restart. When one ends, say so once and start it again. Never let the boss believe something is watched that is not.
