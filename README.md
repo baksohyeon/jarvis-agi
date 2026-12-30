@@ -30,6 +30,10 @@ Jarvis is vendor neutral. The coding agent you already use becomes its brain: Co
   텔레메트리는 없습니다. 이름은 이 Mac 안에서만 듣고, 그다음에 한 말은 고른 에이전트로 갑니다. 그 뒤의 처리는 그 에이전트 회사의 약관을 참고하세요.
 - When it speaks up by itself while on standby, such as with a reminder, it then listens for a while without its name.
   대기 중에 알림처럼 스스로 말한 뒤에는 이름을 부르지 않아도 잠시 듣습니다.
+- To hide the bar under the hologram, right-click the hologram. The other settings are there too.
+  홀로그램 아래 막대는 홀로그램을 오른쪽 클릭하면 숨길 수 있습니다. 다른 설정도 거기에 있습니다.
+- Jarvis can keep answering without the internet. Ask your agent to install the spare brain (16 GB).
+  인터넷이 끊겨도 대답하게 할 수 있습니다. 에이전트에게 예비 두뇌를 설치해 달라고 하세요(16GB).
 - Mute the microphone with the bar under the hologram or Ctrl+Option+M. To speak only while you hold a key, right-click the hologram, choose 눌러서 말하기, and hold Ctrl+Option+T.
   마이크는 홀로그램 아래 막대나 Ctrl+Option+M으로 끕니다. 키를 누르는 동안만 말하려면 홀로그램을 오른쪽 클릭해 "눌러서 말하기"를 고르고 Ctrl+Option+T를 누르고 있으세요.
 - The conversation is kept as text on your Mac, in `~/.local/share/jarvis-tts/conversation.log`.

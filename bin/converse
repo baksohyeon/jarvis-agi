@@ -210,6 +210,10 @@ class Voice:
 
     def __init__(self, folder):
         self.folder, self.jobs, self.count, self.worker = folder, {}, 0, None
+        self.piper, model = None, os.environ.get("JARVIS_MODEL", HOME + "/voices/jarvis-high.onnx")
+        if os.path.exists(model):
+            import piper_tts
+            self.piper = piper_tts.PiperVoice.load(model)
         threading.Thread(target=self.run, daemon=True).start()
 
     def run(self):
@@ -279,7 +283,11 @@ class Voice:
             pass
 
     def plain(self, text, path):
-        subprocess.run(["say", "-v", SPARE_VOICE, "-o", path, "--data-format=LEI16@22050", "--", text], check=True, stdin=subprocess.DEVNULL)
+        if not self.piper:
+            subprocess.run(["say", "-v", SPARE_VOICE, "-o", path, "--data-format=LEI16@22050", "--", text], check=True, stdin=subprocess.DEVNULL)
+            return
+        with wave.open(path, "wb") as f:
+            self.piper.synthesize_wav(text, f)
 
 
 class Owner:
@@ -791,8 +799,8 @@ def gaps(home):
         yield False, "목소리를 구별하는 모델이 없어 아무 목소리에나 반응합니다. %s 를 실행해 주세요" % setup
     elif missing("owner.npy"):
         yield False, "주인 목소리가 등록되지 않아 아무 목소리에나 반응합니다. %s --enroll 녹음.wav 로 등록해 주세요" % os.path.realpath(__file__)
-    if missing("voice/ref.wav"):
-        yield False, "목소리 견본이 없어 macOS의 %s 목소리로 말합니다" % SPARE_VOICE
+    if missing("voices/jarvis-high.onnx") and "JARVIS_MODEL" not in os.environ:
+        yield False, "목소리 파일이 없어 macOS의 %s 목소리로 말합니다" % SPARE_VOICE
 
 
 def give_up(fault):

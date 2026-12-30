@@ -25,7 +25,7 @@ def stamp(agents, meetings, at):
 
 class Thought:
     def __init__(self, path=STATE):
-        self.path, self.on, self.seen, self.said, self.last, self.mark, self.subtitle = path, False, {}, {}, 0, "", ""
+        self.path, self.on, self.kept, self.seen, self.said, self.last, self.mark, self.subtitle = path, False, False, {}, {}, 0, "", ""
         self.load()
 
     def load(self):
@@ -36,19 +36,30 @@ class Thought:
             known = {}
         known = known if isinstance(known, dict) else {}
         said = known.get("said") if isinstance(known.get("said"), dict) else {}
-        self.on = bool(known.get("on")) or os.environ.get("JARVIS_THOUGHTS") == "1"
+        self.heed(known)
         self.said = {str(k): float(v) for k, v in said.items() if isinstance(v, (int, float))}
-        self.last = float(known.get("last") or 0)
+        self.last = float(known["last"]) if isinstance(known.get("last"), (int, float)) else 0
+
+    def heed(self, known=None):
+        if known is None:
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    known = json.load(f)
+            except (OSError, ValueError):
+                known = {}
+        self.kept = bool(known.get("on")) if isinstance(known, dict) else False
+        self.on = self.kept or os.environ.get("JARVIS_THOUGHTS") == "1"
 
     def save(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with open(self.path + ".part", "w", encoding="utf-8") as f:
-            json.dump({"on": self.on, "last": self.last, "said": self.said}, f)
+            json.dump({"on": self.kept, "last": self.last, "said": self.said}, f)
         os.chmod(self.path + ".part", 0o600)
         os.replace(self.path + ".part", self.path)
 
     def toggle(self, on=None):
-        self.on = not self.on if on is None else bool(on)
+        self.kept = not self.on if on is None else bool(on)
+        self.on = self.kept or os.environ.get("JARVIS_THOUGHTS") == "1"
         self.save()
         return self.on
 
@@ -96,6 +107,7 @@ class Thought:
         return sorted(found, key=lambda c: (-c[1], c[0]))
 
     def due(self, agents, meetings, at, mode="", muted=False, hush=0, away=None):
+        self.heed()
         if not self.on:
             return []
         mark = stamp(agents, meetings, at)
@@ -119,6 +131,10 @@ class Thought:
         self.said[key], self.last = at, at
         self.save()
         return [say]
+
+
+def main_switch(path, on):
+    Thought(path).toggle(on)
 
 
 def test():
@@ -165,6 +181,28 @@ def test():
         assert t.toggle(False) is False and json.load(open(path, encoding="utf-8"))["on"] is False
         assert t.due({"f": ("y", "blocked", "")}, [], dusk + 20000, away=0) == []
         assert len(t.said) <= 2, "the list of said remarks stays short"
+    os.environ.pop("JARVIS_THOUGHTS", None)
+    with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(jarvis_talk, "seconds_away", lambda: 0):
+        path = os.path.join(folder, "thought.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"on": true, "last": "x", "said": {}}')
+        assert Thought(path).on, "a damaged number does not stop the start"
+        t = Thought(path)
+        t.due({"a": ("rex", "blocked", "")}, [], root)
+        main_switch(path, False)
+        assert t.due({"a": ("rex", "blocked", "")}, [], root + 16 * 60) == [], "switched off from outside, it stays quiet"
+        t.due({"a": ("rex", "blocked", "")}, [], root + 17 * 60)
+        assert not json.load(open(path, encoding="utf-8"))["on"], "and it does not switch itself back on"
+        main_switch(path, True)
+        assert t.due({"a": ("rex", "blocked", "")}, [], root + 40 * 60), "switched on from outside, it speaks without a restart"
+        os.environ["JARVIS_THOUGHTS"] = "1"
+        try:
+            main_switch(path, False)
+            forced = Thought(path)
+            forced.due({"b": ("lab", "blocked", "")}, [], root + 60 * 60)
+            assert forced.due({"b": ("lab", "blocked", "")}, [], root + 120 * 60) and not json.load(open(path, encoding="utf-8"))["on"], "the environment does not rewrite the switch"
+        finally:
+            os.environ.pop("JARVIS_THOUGHTS", None)
     print("ok thought")
 
 
@@ -173,9 +211,9 @@ if __name__ == "__main__":
     if what == "--test":
         test()
     elif what in ("on", "off", "status"):
-        t = Thought()
         if what != "status":
-            t.toggle(what == "on")
+            main_switch(STATE, what == "on")
+        t = Thought()
         print("생각 말하기: %s" % ("켬" if t.on else "끔"))
     else:
         sys.exit("jarvis_thought.py [on | off | status | --test]")

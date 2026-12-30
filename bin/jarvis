@@ -4,7 +4,7 @@ sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
 import jarvis_approve, jarvis_gate
 import jarvis_talk
-import jarvis_world
+import jarvis_spare, jarvis_world
 import jarvis_interrupt, jarvis_memory, jarvis_thought
 from jarvis_interrupt import Ledger, Manners, PATIENCE as PATIENCE_SECONDS, spoken
 
@@ -120,8 +120,9 @@ def mic(talk, what="mute", path=None):
         talk.toggle()
     else:
         talk.set_mic(muted=not talk.mic_muted)
-    with open(path or MIC, "w", encoding="utf-8") as f:
+    with open((path or MIC) + ".part", "w", encoding="utf-8") as f:
         json.dump({"input": talk.input, "muted": talk.mic_muted}, f)
+    os.replace((path or MIC) + ".part", path or MIC)
 
 
 def wake(talk, path=None):
@@ -282,6 +283,8 @@ class Monitor(threading.Thread):
 
     def announce(self, new):
         captions, aloud = self.manners.news(new, time.time(), self.talk.mode not in ("", "standby"))
+        if self.muted:
+            captions, aloud = captions + aloud, []
         for caption in captions:
             self.note(caption)
             self.talk.light.show(who="jarvis", text=caption)
@@ -340,6 +343,7 @@ def test():
     jarvis_approve.test()
     jarvis_gate.test()
     jarvis_world.test()
+    jarvis_spare.test()
     jarvis_talk.test()
     jarvis_memory.test()
     jarvis_interrupt.test()

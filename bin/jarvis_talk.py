@@ -1,6 +1,6 @@
 import ast, json, os, random, re, shlex, subprocess, tempfile, threading, time, uuid, difflib, unicodedata, shutil
 from typing import NamedTuple
-import jarvis_acp, jarvis_approve, jarvis_gate, jarvis_memory, jarvis_seal
+import jarvis_acp, jarvis_approve, jarvis_gate, jarvis_memory, jarvis_seal, jarvis_spare
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 HOME = os.path.dirname(HERE)
@@ -207,6 +207,11 @@ class Brain:
         self.block, self.on_reply, self.on_error = None, on_reply, on_error
         self.recording, self.typed, self.mark, self.hands = False, [], 0, threading.RLock()
         self.owed = []
+        self.spare = jarvis_spare.Spare(self.spared, on_error, on_bell)
+
+    def spared(self, text, more):
+        self.more, self.beating = more, False
+        self.on_reply(text)
 
     def alive(self):
         return bool(self.block) and tmux("list-panes", "-t", self.block, "-F", "#{pane_dead}", check=False).strip() == "0"
@@ -266,7 +271,7 @@ class Brain:
         return early_part(self.screen())
 
     def question(self):
-        return jarvis_approve.dialog(self.screen())
+        return None if self.spare.busy else jarvis_approve.dialog(self.screen())
 
     def answer(self, asked, yes):
         with self.hands:
@@ -276,6 +281,11 @@ class Brain:
             return True
 
     def ask(self, text, kind="voice"):
+        if self.spare.needed():
+            if kind != "heartbeat":
+                self.halt()
+                self.spare.ask(text)
+            return True
         with self.hands:
             return self._ask(text, kind)
 
@@ -349,6 +359,9 @@ class Brain:
         with self.hands:
             if not self.recording:
                 return None
+            if self.spare.needed():
+                self.drop()
+                return None
             self.recording = False
             if self.waiting():
                 return None
@@ -395,15 +408,20 @@ class Brain:
 
     def working(self):
         try:
-            return self.alive() and "esc to interrupt" in self.screen()
+            return self.spare.busy or self.alive() and "esc to interrupt" in self.screen()
         except (OSError, subprocess.SubprocessError):
             return False
 
     def interrupt(self):
+        self.spare.stop()
+        self.halt()
+
+    def halt(self):
         if self.alive() and not self.waiting() and "esc to interrupt" in self.screen():
             tmux("send-keys", "-t", self.block, "Escape")
 
     def close(self):
+        self.spare.close()
         if self.alive():
             tmux("kill-server", check=False)
         self.block = None
@@ -484,7 +502,7 @@ class Light:
         self.on_fail, self.broken = on_fail, False
         self.process, self.lock, self.on_click = None, threading.Lock(), on_click
         self.approving, self.shown_at, self.ticket, self.mode, self.world = "", 0, 0, "off", {}
-        self.stays, self.mic = False, {}
+        self.stays, self.mic, self.sound_off = False, {}, False
 
     def clicks(self, process):
         def press(what):
@@ -510,6 +528,7 @@ class Light:
                 what["ticket"] = self.ticket
             self.mode = what.get("mode", self.mode)
             self.mic = what.get("mic", self.mic)
+            self.sound_off = bool(what.get("muted", self.sound_off))
             if what.get("world", self.world) == self.world:
                 what.pop("world", None)
             self.world = what.get("world", self.world)
@@ -519,7 +538,7 @@ class Light:
                 if not self.process or self.process.poll() is not None:
                     if self.mode == "off" and not self.approving and not self.stays:
                         return
-                    what = {"approve": self.approving, "ticket": self.ticket, "mode": self.mode, "world": self.world, **({"mic": self.mic} if self.mic else {}), **what}
+                    what = {"approve": self.approving, "ticket": self.ticket, "mode": self.mode, "world": self.world, "muted": self.sound_off, **({"mic": self.mic} if self.mic else {}), **what}
                     self.process = subprocess.Popen([HOLOGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                     stderr=None, text=True, bufsize=1)
                     threading.Thread(target=self.clicks, args=(self.process,), daemon=True).start()
@@ -647,6 +666,10 @@ class Talk:
             return
         if what in ("approve", "deny") and ticket != str(self.light.ticket):
             self.note("화면의 내용이 바뀌어 누르지 않았습니다")
+            self.draw()
+            return
+        if what == "approve" and time.time() - self.light.shown_at < SEEN_SECONDS:
+            self.note("방금 뜬 내용이라 누르지 않았습니다")
             self.draw()
             return
         card = self.card
@@ -944,6 +967,7 @@ class Talk:
 
     def mute(self, muted):
         self.muted = muted
+        self.light.show(muted=muted)
         if muted:
             self.order(hush=True)
 
@@ -1371,7 +1395,7 @@ def test_late_entry():
             return ""
         try:
             b = Brain(lambda text: None, lambda text: None)
-            b.block, b.recording = "brain", True
+            b.block, b.recording, b.spare.needed = "brain", True, lambda: False
             assert b.take() == "첫 번째 말", path
             b.dictate()
             b.read(user("첫 번째 말") if path == "enter" else {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "첫 번째 말", "origin": {"kind": "human"}}}, False)
@@ -1555,11 +1579,13 @@ def test_gate():
     t.asked = "old dialog"
     t.draw()
     t.brain.answer, before = lambda asked, yes: False, len(watched)
+    t.light.shown_at -= 5
     t.click("approve %d" % t.light.ticket)
     assert len(watched) == before + 1, "after an own dialog the watcher looks again"
     t.asked, t.mode = None, ""
     t.gate.request("Bash", {"command": "rm -r off"})
     count = len(asked)
+    t.light.shown_at -= 5
     t.click("approve %d" % t.light.ticket)
     assert len(asked) == count + 1, "an approval with the microphone off still reaches the brain"
     assert all("ticket" in s for s in sent if "approve" in s)

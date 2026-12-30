@@ -261,6 +261,7 @@ final class State: ObservableObject {
     var holding = false
     var unheard: Bool { micMuted || mode == "deaf" }
     @Published var barUp = false
+    @Published var barHidden = UserDefaults.standard.bool(forKey: BAR_HIDDEN)
     @Published var typing = false
     @Published var said = 0.0
     @Published var saidFull = 60.0
@@ -407,6 +408,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 }
 
+let BAR_HIDDEN = "jarvis.hologram.barHidden"
 let WIDTH = 820.0, HEIGHT = 1400.0, ORB = 460.0, NEAR = 178.0, FAR = 236.0, REST: Float = 78, AWAKE: Float = 118, ice = Color(red: 0.72, green: 0.95, blue: 1), gold = Color(red: 1, green: 0.84, blue: 0.55)
 func say(_ word: String) { print(word); fflush(stdout); if word.hasPrefix("approve") || word.hasPrefix("deny") { state.approve = "" } }
 func history() { if state.card.hasPrefix("## 지난 대화") { state.card = "" } else { say("log") } }
@@ -674,13 +676,13 @@ struct Words: View {
         }
     }
     var body: some View {
-        let top = s.barUp ? FAR : NEAR, bottom = s.barUp ? NEAR : FAR
+        let top = s.barUp && !s.barHidden ? FAR : NEAR, bottom = s.barUp || s.barHidden ? NEAR : FAR
         VStack(spacing: 0) {
             VStack { Spacer(minLength: 0); if s.tight { side } }.frame(height: s.room).padding(.top, HEIGHT / 2 - top - s.room)
             Color.clear.frame(height: top + bottom)
             VStack { if !s.tight { side }; Spacer(minLength: 0) }.frame(height: s.room).padding(.bottom, HEIGHT / 2 - bottom - s.room)
         }
-        .overlay { if !s.mode.isEmpty { bar } }
+        .overlay { if !s.mode.isEmpty && !s.barHidden { bar } }
         .animation(move, value: s.card).animation(move, value: s.approve).animation(move, value: s.text.isEmpty).animation(move, value: s.typing)
     }
 }
@@ -703,14 +705,14 @@ final class Grip: NSView {
     }
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
-        for (title, word) in [(state.muted ? "소리 켜기" : "소리 끄기", "mute"), (state.mode == "off" ? "깨우기" : state.micMuted ? "마이크 켜기" : "마이크 끄기", "mic"), ("음성 감지로 듣기", "voice"), ("눌러서 말하기 (⌃⌥T)", "ptt"), ("글로 말하기", "write"), ("지난 대화 보기", "log"), ("바탕화면 켜기/끄기", "home"), ("생각 말하기 켜기/끄기", "thoughts"), ("-", ""), ("자비스 종료", "quit")] {
+        for (title, word) in [(state.muted ? "소리 켜기" : "소리 끄기", "mute"), (state.mode == "off" ? "깨우기" : state.micMuted ? "마이크 켜기" : "마이크 끄기", "mic"), ("음성 감지로 듣기", "voice"), ("눌러서 말하기 (⌃⌥T)", "ptt"), ("글로 말하기", "write"), ("지난 대화 보기", "log"), (state.barHidden ? "단추 막대 보이기" : "단추 막대 숨기기", "bar"), ("바탕화면 켜기/끄기", "home"), ("생각 말하기 켜기/끄기", "thoughts"), ("-", ""), ("자비스 종료", "quit")] {
             let item = title == "-" ? NSMenuItem.separator() : NSMenuItem(title: title, action: #selector(choose), keyEquivalent: "")
             item.representedObject = word; item.target = self; menu.addItem(item)
             if word == (state.ptt ? "ptt" : "voice") { item.state = .on }
         }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
-    @objc func choose(_ item: NSMenuItem) { if let w = item.representedObject as? String { if w == "write" { writing.open(); return }; if w == "mute" { state.muted.toggle() }; if w == "log" { history() } else { say(w) } } }
+    @objc func choose(_ item: NSMenuItem) { if let w = item.representedObject as? String { if w == "write" { writing.open(); return }; if w == "bar" { state.barHidden.toggle(); UserDefaults.standard.set(state.barHidden, forKey: BAR_HIDDEN); return }; if w == "mute" { state.muted.toggle() }; if w == "log" { history() } else { say(w) } } }
     override func mouseUp(with event: NSEvent) {
         NSCursor.pop()
         if moved { remember() } else if overSphere(NSEvent.mouseLocation) { touched() } else { state.card = "" }
@@ -842,7 +844,7 @@ func overCard(_ p: NSPoint) -> Bool {
 // Only a subtitle too long to show at once takes the pointer, for the wheel.
 func overText(_ p: NSPoint) -> Bool { !state.text.isEmpty && state.approve.isEmpty && state.saidFull > state.said + 1 && inside(state.textRect, p) }
 func overQuestion(_ p: NSPoint) -> Bool { !state.approve.isEmpty && inside(state.askRect, p) }
-func overBar(_ p: NSPoint) -> Bool { !state.mode.isEmpty && inside(state.barRect, p) }
+func overBar(_ p: NSPoint) -> Bool { !state.mode.isEmpty && !state.barHidden && inside(state.barRect, p) }
 func inside(_ r: CGRect, _ p: NSPoint) -> Bool { r.contains(.init(x: p.x - window.frame.minX, y: window.frame.maxY - p.y)) }
 func away(_ r: NSRect) -> Double { hypot(center().x - min(max(center().x, r.minX), r.maxX), center().y - min(max(center().y, r.minY), r.maxY)) }
 func moveTo(_ p: NSPoint) { window.setFrameOrigin(.init(x: p.x - WIDTH / 2, y: p.y - HEIGHT / 2)); settle() }
@@ -980,6 +982,7 @@ DispatchQueue.global().async {
                 if state.micMuted || !state.ptt { state.holding = false }
             }
             if let v = e["level"] as? Double { state.level = Float(max(0, min(1, v))) }
+            if let quiet = e["muted"] as? Bool { state.muted = quiet }
             if let m = e["mode"] as? String, m != state.mode {
                 state.mode = m
                 if m == "hearing", writing.isVisible, writing.field.stringValue.isEmpty { writing.away() }

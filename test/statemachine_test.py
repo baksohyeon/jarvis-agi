@@ -101,6 +101,20 @@ class Approvals(Case):
         t.brain.answer = lambda asked, yes: pressed.append("brain") or True
         desk.look({"a": "Alpha"})
         t.asked = "send a Slack message"
+        t.light.shown_at -= 5
+        t.click("approve %d" % t.light.ticket)
+        self.assertEqual(pressed, ["a"])
+
+    def test_a_click_does_not_approve_a_card_that_has_only_just_appeared(self):
+        t, pressed = self.talk(), []
+        desk = approve.Desk(t.show_other, lambda agent: approve.Dialog("rm -r x"), lambda agent, yes, yes_key: pressed.append(agent) or approve.Pressed(yes))
+        t.behind, t.on_answer = lambda work: work(), desk.answer
+        desk.look({"a": "Alpha"})
+        t.light.shown_at = talk.time.time()
+        t.click("approve %d" % t.light.ticket)
+        self.assertEqual(pressed, [])
+        self.assertIn("rm -r x", self.shown[-1]["approve"])
+        t.light.shown_at -= talk.SEEN_SECONDS
         t.click("approve %d" % t.light.ticket)
         self.assertEqual(pressed, ["a"])
 
@@ -1056,6 +1070,17 @@ class Silent(Case):
         with unittest.mock.patch.object(jarvis.jarvis_talk, "seconds_away", hung), unittest.mock.patch.object(jarvis.time, "sleep", lambda s: None):
             m.pause()
 
+    def test_with_the_sound_off_a_waiting_agent_is_shown_instead_of_lost(self):
+        jarvis, m = self.monitor()
+        m.manners, m.muted, m.speak = jarvis.Manners(), True, lambda line: self.fail("spoke with the sound off")
+        m.talk.mode = "standby"
+        stuck = {"a": ("z", "blocked", "")}
+        with unittest.mock.patch.object(jarvis.time, "time", lambda: 0):
+            m.announce(stuck)
+        with unittest.mock.patch.object(jarvis.time, "time", lambda: jarvis.PATIENCE_SECONDS + 1):
+            m.announce(stuck)
+        self.assertEqual(self.alarms, ["Boss, z is waiting for you."])
+
     def test_one_failing_check_does_not_skip_the_rest_and_is_told_once(self):
         jarvis, m = self.monitor()
         ran = []
@@ -1117,7 +1142,7 @@ class Silent(Case):
 
 
 class Document(unittest.TestCase):
-    FILES = ("jarvis", "jarvis_talk.py", "jarvis_approve.py", "jarvis_gate.py", "jarvis_world.py", "jarvis_acp.py", "jarvis_crew.py", "jarvis_rex.py", "jarvis_orca.py", "jarvis_quick.py", "jarvis_desk.py", "converse", "voice")
+    FILES = ("jarvis", "jarvis_talk.py", "jarvis_approve.py", "jarvis_gate.py", "jarvis_world.py", "jarvis_spare.py", "jarvis_acp.py", "jarvis_crew.py", "jarvis_rex.py", "jarvis_orca.py", "jarvis_quick.py", "jarvis_desk.py", "converse", "voice")
 
     def test_it_describes_this_code(self):
         found = hashlib.sha256()
@@ -1125,7 +1150,7 @@ class Document(unittest.TestCase):
             with open(os.path.join(BIN, name), "rb") as f:
                 found.update(f.read())
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "reports", "statemachine.md"), encoding="utf-8") as f:
-            stamp = re.search("코드 지문: `(.*?)`", f.read())[1]
+            stamp = re.search("Code stamp: `(.*?)`", f.read())[1]
         self.assertEqual(stamp, found.hexdigest()[:16], "review reports/statemachine.md, then write the second value into it")
 
 
@@ -1139,6 +1164,17 @@ class Restart(unittest.TestCase):
             light.show(mic=muted)
             light.show(mode="standby")
         self.assertEqual([line["mic"] for line in sent], [{"input": "voice", "muted": False}, muted, muted])
+
+    def test_a_new_hologram_is_told_that_the_sound_is_off(self):
+        light, sent = talk.Light(), []
+        pipe = unittest.mock.Mock(**{"write.side_effect": lambda line: sent.append(json.loads(line))})
+        light.stays = True
+        with unittest.mock.patch.object(talk.subprocess, "Popen", return_value=unittest.mock.Mock(stdin=pipe, stdout=[], **{"poll.return_value": 1})):
+            light.show(muted=True)
+            light.show(mode="standby")
+            light.show(muted=False)
+            light.show(mode="listening")
+        self.assertEqual([line.get("muted") for line in sent], [True, True, False, False])
 
     def test_the_hologram_hears_of_the_agents_once_and_again_after_a_restart(self):
         light, sent = talk.Light(), []

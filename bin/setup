@@ -15,6 +15,7 @@ PACKAGES=(mlx==0.33.0
 mlx-whisper==0.4.3
 numpy==2.5.5
 onnxruntime==1.32.0
+piper-tts==1.9.2
 sherpa-onnx==2.0.4)
 VOICE_PACKAGES=(Jinja2==3.1.6 MarkupSafe==3.0.4 PyYAML==6.0.5 Pygments==2.21.1 annotated-doc==0.0.7 annotated-types==0.9.0
 anyio==4.16.0 certifi==2026.11.20 cffi==2.1.1 charset-normalizer==3.5.3 click==8.5.1 filelock==4.7.0 fsspec==2026.9.0 h11==0.16.0
@@ -35,19 +36,28 @@ VOICE_FILES=(
   "jarvis-high.onnx 9791877d9c099fabbf30be2825e011451c39b3431e21e81e866f5b6507e72993"
   "jarvis-high.onnx.json d0b8772d81c1da2fcdfd79e90bff027f46f040450e1deb89b43a9f6b1946c5a7"
 )
-film_voice() {
-  local work file name sum
-  work=$(mktemp -d) || return 1
-  echo "자비스 목소리를 내려받아 견본을 만듭니다 (114MB, huggingface.co/jgkawell/jarvis)"
+backup_voice() {
+  local file name sum
+  mkdir -p "$HOME_TTS/voices"
   for file in "${VOICE_FILES[@]}"; do
     read -r name sum <<<"$file"
-    curl -fL --progress-bar -o "$work/$name" "$VOICE/$name" && matches "$work/$name" "$sum" || { rm -r "$work"; return 1; }
+    intact "voices/$name" "$sum" && continue
+    echo "자비스 목소리를 내려받습니다: $name (모두 114MB, huggingface.co/jgkawell/jarvis)"
+    curl -fL --progress-bar -o "$HOME_TTS/voices/$name.part" "$VOICE/$name" && matches "$HOME_TTS/voices/$name.part" "$sum" || { rm -f "$HOME_TTS/voices/$name.part"; return 1; }
+    mv "$HOME_TTS/voices/$name.part" "$HOME_TTS/voices/$name"
   done
-  uvx --quiet --python 3.12 --from piper-tts==1.9.2 piper -m "$work/jarvis-high.onnx" -f "$work/ref.wav" -- "$REF_TEXT" >/dev/null && [[ -s $work/ref.wav ]] || { rm -r "$work"; return 1; }
-  mv "$work/ref.wav" "$HOME_TTS/voice/ref.wav"
-  printf '%s\n' "$REF_TEXT" >"$HOME_TTS/voice/ref.txt"
-  rm -r "$work"
 }
+film_voice() {
+  backup_voice || return 1
+  printf '%s\n' "$REF_TEXT" >"$HOME_TTS/voice/ref.txt.part"
+  "$HOME_TTS/bin/python" -I -B -c 'import sys, wave, piper_tts
+with open(sys.argv[2], encoding="utf-8") as f: text = f.read()
+with wave.open(sys.argv[3], "wb") as f: piper_tts.PiperVoice.load(sys.argv[1]).synthesize_wav(text, f)' \
+    "$HOME_TTS/voices/jarvis-high.onnx" "$HOME_TTS/voice/ref.txt.part" "$HOME_TTS/voice/ref.wav.part" && [[ -s $HOME_TTS/voice/ref.wav.part ]] || return 1
+  mv "$HOME_TTS/voice/ref.wav.part" "$HOME_TTS/voice/ref.wav"
+  mv "$HOME_TTS/voice/ref.txt.part" "$HOME_TTS/voice/ref.txt"
+}
+backup_there() { local file name sum; for file in "${VOICE_FILES[@]}"; do read -r name sum <<<"$file"; intact "voices/$name" "$sum" || return 1; done; }
 matches() { [[ -f $1 && $(shasum -a 256 "$1" | cut -d' ' -f1) == "$2" ]]; }
 intact() { matches "$HOME_TTS/$1" "$2"; }
 built() { [[ -x $HOME_TTS/$1 && ! $HERE/$1.swift -nt $HOME_TTS/$1 ]]; }
@@ -76,6 +86,28 @@ enrolled() {
 a = np.load(sys.argv[1])
 sys.exit(not (a.shape == (192,) and np.isfinite(a).all()))' "$HOME_TTS/owner.npy" >/dev/null 2>&1
 }
+SPARE_ENGINE=muse-inference==0.1.0rc7
+SPARE_REPO=meta-models/Muse-Glimmer-1.5-30B-ExecuTorch
+SPARE_REVISION=e290bb1556dce9ffc4d90b19ee819ea3b5ad89f9
+SPARE_GB=20
+spare_there() { [[ -x $HOME_TTS/muse/bin/muse-inference ]] && weights "$SPARE_REPO" "$SPARE_REVISION" metal-int4-text/model.pte; }
+spare() {
+  local free
+  spare_there && { echo "예비 두뇌가 이미 있습니다"; return; }
+  command -v uv >/dev/null || die "먼저 설치하세요: brew install uv"
+  mkdir -p "$HUB"
+  free=$(($(df -k "$HUB" | awk 'NR==2 {print $4}') / 1048576))
+  ((free >= SPARE_GB)) || die "디스크 자리가 모자랍니다. ${SPARE_GB}GB가 필요한데 ${free}GB 남았습니다"
+  [[ -x $HOME_TTS/muse/bin/python ]] || uv venv --allow-existing --python 3.12 "$HOME_TTS/muse"
+  uv pip install --quiet --python "$HOME_TTS/muse/bin/python" "$SPARE_ENGINE" || die "예비 두뇌의 엔진을 설치하지 못했습니다"
+  echo "예비 두뇌를 내려받습니다 (16GB, huggingface.co/$SPARE_REPO)"
+  "$HOME_TTS/muse/bin/python" -I -B -c 'import sys
+from huggingface_hub import snapshot_download
+snapshot_download(sys.argv[1], revision=sys.argv[2], allow_patterns=["metal-int4-text/*"])' "$SPARE_REPO" "$SPARE_REVISION" >/dev/null ||
+    die "예비 두뇌를 내려받지 못했습니다. 다시 실행하면 이어서 받습니다"
+  spare_there || die "예비 두뇌의 파일이 빠져 있습니다"
+  echo "예비 두뇌를 갖췄습니다. 인터넷이 끊기면 대신 대답합니다"
+}
 bad=0
 ok() { printf '  ok   %s\n' "$1"; }
 no() { printf '  없음 %s\n' "$1"; bad=1; }
@@ -98,7 +130,7 @@ check() {
     if built "$name"; then ok "$name"; else no "$name (다시 빌드 필요)"; fi
   done
   if installed "$HOME_TTS/bin/python" "${PACKAGES[@]}" &&
-    "$HOME_TTS/bin/python" -I -B -c 'import mlx_whisper, onnxruntime, sherpa_onnx' >/dev/null 2>&1
+    "$HOME_TTS/bin/python" -I -B -c 'import mlx_whisper, onnxruntime, piper_tts, sherpa_onnx' >/dev/null 2>&1
   then ok "음성 인식과 합성 패키지"; else no "음성 인식과 합성 패키지"; fi
   pins=$(voice_pins)
   if installed "$HOME_TTS/voice/bin/python" $pins; then ok "목소리 생성 환경 (voice/)"; else no "목소리 생성 환경 (voice/)"; fi
@@ -109,6 +141,8 @@ check() {
     elif ! pinned "$repo" "$revision"; then no "모델 $repo (refs/main이 고정한 버전이 아님)"
     else ok "모델 $repo"; fi
   done
+  if backup_there; then ok "비상용 목소리"; else no "비상용 목소리 ($HERE/setup 을 다시 실행)"; fi
+  if spare_there; then ok "예비 두뇌"; else todo "예비 두뇌(인터넷이 끊겼을 때 대신 대답, 16GB, 선택): $HERE/setup --spare"; fi
   if lab_built; then ok "바탕화면 작업실 (lab)"; else no "바탕화면 작업실 (lab, 다시 빌드 필요)"; fi
   if "$HERE/converse" --test >/dev/null 2>&1; then ok "대화 엔진 자체 점검"; else no "대화 엔진 자체 점검"; fi
   if [[ -x $JARVIS_APP && ! $HERE/launcher.swift -nt $JARVIS_APP ]]; then ok "Jarvis.app"
@@ -119,6 +153,7 @@ check() {
 }
 
 if [[ ${1:-} == --check ]]; then check; exit "$bad"; fi
+if [[ ${1:-} == --spare ]]; then spare; exit; fi
 if [[ ${1:-} == --voice ]]; then
   [[ ${2:-} == jarvis || ( $# -eq 3 && -s $2 && -n $3 ) ]] || die "사용법: setup --voice jarvis 또는 setup --voice 견본.wav '견본에서 말하는 문장'"
   mkdir -p "$HOME_TTS/voice"
@@ -136,7 +171,7 @@ if [[ ${1:-} == --voice ]]; then
 fi
 chosen=
 if [[ ${1:-} == --brain && -n ${2:-} && $# -eq 2 ]]; then chosen=$2
-elif (($#)); then die "사용법: setup [--check | --brain 이름 | --voice 견본.wav '견본에서 말하는 문장']"; fi
+elif (($#)); then die "사용법: setup [--check | --spare | --brain 이름 | --voice 견본.wav '견본에서 말하는 문장']"; fi
 needs=(uv ffmpeg)
 [[ -n $chosen || -e $HOME_TTS/brain.json ]] || needs+=(tmux)
 for need in "${needs[@]}"; do command -v "$need" >/dev/null || die "먼저 설치하세요: brew install $need"; done
@@ -173,6 +208,8 @@ if [[ ! -s $HOME_TTS/voice/ref.wav || ! -s $HOME_TTS/voice/ref.txt ]]; then
     mv "$HOME_TTS/voice/ref.wav.part" "$HOME_TTS/voice/ref.wav"
   }
 fi
+
+backup_voice || echo "비상용 목소리를 받지 못했습니다. 다시 실행하면 받습니다. 그동안은 macOS의 Daniel이 대신합니다"
 
 for name in duplex hologram; do
   built "$name" || xcrun swiftc -suppress-warnings -O -o "$HOME_TTS/$name" "$HERE/$name.swift" || die "$name 빌드에 실패했습니다"

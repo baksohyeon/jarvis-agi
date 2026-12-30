@@ -1,5 +1,5 @@
 import json, os, queue, re, subprocess, threading, time
-import jarvis_crew, jarvis_desk, jarvis_quick, jarvis_seal
+import jarvis_crew, jarvis_desk, jarvis_quick, jarvis_seal, jarvis_spare
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 HOME = os.path.dirname(HERE)
@@ -105,6 +105,7 @@ class Mind:
                  gate=None, room=seated, log=LOG, ban=BAN, tools=jarvis_desk.tools):
         self.on_reply, self.on_error, self.on_bridge, self.on_asked = on_reply, on_error, on_bridge, on_asked
         self.on_bell, self.gate, self.tools, self.desk = on_bell, gate, tools, None
+        self.spare = jarvis_spare.Spare(self.tell, on_error, on_bell)
         self.room, self.log, self.ban, self.banned = room, log, ban, ""
         self.turn_seconds, self.cancel_seconds = TURN_SECONDS, CANCEL_SECONDS
         self.held, self.block, self.session, self.secrets = None, None, None, frozenset()
@@ -358,6 +359,10 @@ class Mind:
             self.on_asked(False)
             self.tell(quick, False)
             return
+        if self.spare.needed():
+            self.on_asked(False)
+            self.spare.answer_now(text.split(") ", 1)[-1])
+            return
         self.open()
         if not self.wanted():
             return
@@ -392,6 +397,7 @@ class Mind:
 
     def interrupt(self):
         self.stopped, turn = self.last, self.running
+        self.spare.stop()
         self.serving(False)
         if not turn or not self.alive():
             return

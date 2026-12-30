@@ -17,7 +17,7 @@ def configured(path=CONFIG):
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as f:
             named = f.readline().strip()
-    except OSError:
+    except (OSError, ValueError):
         named = ""
     named = (os.environ.get("JARVIS_INTERRUPT") or named or DEFAULT).strip().lower()
     return named if named in LEVELS else DEFAULT
@@ -187,6 +187,11 @@ def test():
         old.save()
         assert Manners(Ledger(stale), level="eager").news({"z": done}, 10 * SUMMARY_SECONDS, False) == ([], []), "old news is not read out"
     assert spoken("fix-login 수정") == "fix login" and spoken("한글 탭") == "one of your sessions"
+    with tempfile.TemporaryDirectory() as folder:
+        conf = os.path.join(folder, "interrupt")
+        with open(conf, "wb") as f:
+            f.write(b"\xff\xfequiet\n")
+        assert configured(conf) == DEFAULT, "an unreadable setting means today's manners, not a crash"
     print("ok")
 
 

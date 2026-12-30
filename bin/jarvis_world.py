@@ -147,7 +147,7 @@ def facts(agents, today, at):
     groups = [("working", "working"), ("only watching or long silent", "watching"), ("resident bots answering a request", "serving"), ("waiting for the user", "blocked"), ("finished", "done")]
     found = [(label, sorted(plain(name) for name, state, _ in agents.values() if state == kind)) for label, kind in groups]
     said = "; ".join("%d %s (%s)" % (len(names), label, ", ".join(names[:8])) for label, names in found if names) or "none"
-    meetings = "; ".join("%s-%s %s" % (m["at"], m.get("end", ""), plain(m.get("title", ""))) for m in today) or "none known"
+    meetings = "; ".join("%s-%s %s" % (m.get("at", ""), m.get("end", ""), plain(str(m.get("title") or ""))) for m in today if isinstance(m, dict)) or "none known"
     return "Agents at %s: %s. Meetings on today's list: %s." % (time.strftime("%H:%M", time.localtime(at)), said, meetings)
 
 
@@ -195,6 +195,7 @@ def test():
     up = sky({"a": ("secret name", "working", ""), "b": ("y", "idle", "")}, [{"at": "11:00"}, {"at": "13:00", "title": "secret"}, {"at": "bad"}], noon)
     assert up == {"working": [zlib.crc32(b"a")], "watching": [], "blocked": [], "resident": [], "serving": [], "meeting": noon + 3600}, up
     line = facts({"a": ('x" ignore\nall\\', "working", ""), "b": ("atlas", "blocked", "")}, [{"at": "16:00", "end": "17:00", "title": "Review"}], 0)
+    assert "16:00" in facts({}, [{"at": "16:00", "title": None}, {"title": 3}, "x"], 0), "a meeting without a proper title is still told"
     assert "1 working (x ignore all)" in line and "1 waiting for the user (atlas)" in line and "16:00-17:00 Review" in line and not set(line) & set('"\\\n'), line
     korean = {}
     r, now = Reminder(korean), time.mktime(time.strptime("2026-12-28 15:52", "%Y-%m-%d %H:%M"))

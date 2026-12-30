@@ -141,6 +141,34 @@ class Talking(unittest.TestCase):
         self.assertNotIn("this Mac's shell", first)
         self.assertNotIn("You are Jarvis", second)
 
+    def without_internet(self):
+        spare, heard = self.mind.spare, []
+        spare.needed, spare.up, spare.rest_later = lambda: True, lambda: True, lambda: None
+        spare.post = lambda messages: heard.append(messages[-1]["content"]) or {"content": "I am the spare, boss."}
+        return heard
+
+    def test_without_the_internet_the_spare_brain_answers(self):
+        heard = self.without_internet()
+        self.ask("hello")
+        self.assertEqual(self.said, [("I am the spare, boss.", False)])
+        self.assertTrue(heard[0].startswith("hello\n"), heard)
+        self.assertFalse(self.mind.working() or self.mind.spare.busy)
+        self.assertIsNone(self.mind.block)
+
+    def test_a_stopped_question_to_the_spare_brain_stays_silent(self):
+        self.without_internet()
+        self.mind.spare.post = lambda messages: self.mind.interrupt() or {"content": "Too late."}
+        self.ask("hello", 0)
+        self.assertEqual(self.said, [])
+
+    def test_the_brain_comes_back_with_the_internet(self):
+        self.without_internet()
+        self.ask("hello")
+        self.mind.spare.needed = lambda: False
+        self.ask("hello")
+        self.assertEqual(len(self.said), 2)
+        self.assertTrue(any(d["method"] == "session/prompt" for d in self.sent()))
+
     def test_the_time_is_local_and_a_compound_request_goes_to_the_model(self):
         self.ask("자비스, 지금 몇 시야?")
         self.assertRegex(self.said[0][0], r"\d+시 \d+분입니다")
