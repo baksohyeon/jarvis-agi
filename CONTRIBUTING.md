@@ -28,8 +28,8 @@ test/types
 
 - Write code without comments.
   코드에 주석을 쓰지 않습니다.
-- If the state-machine test reports a new fingerprint, check that `reports/statemachine.md` still describes the code, then put the new fingerprint there.
-  상태 기계 시험이 새 지문을 알려 주면, `reports/statemachine.md`의 설명이 코드와 맞는지 보고 지문을 바꿔 주세요.
+- If the state-machine test says the transition table and the code differ, fix whichever is wrong in `reports/statemachine.md` or the code.
+  상태 기계 시험이 전이 표와 코드가 다르다고 하면, `reports/statemachine.md`의 표와 코드 중 틀린 쪽을 고쳐 주세요.
 - Write what you tried and what you did not.
   해 본 것과 해 보지 않은 것을 적어 주세요.
 

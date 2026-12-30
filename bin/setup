@@ -107,15 +107,6 @@ errands_store() {
   echo "errands.md의 할 일을 $STORE 로 옮겼습니다. 원래 파일: $old.moved"
 }
 bad=0
-STORE=$HOME_TTS/beads
-errand_bd() { BEADS_DIR="$STORE/.beads" BD_DISABLE_METRICS=1 bd "$@"; }
-errands_there() { errand_bd list --json >/dev/null 2>&1; }
-errands_store() {
-  errands_there && return
-  mkdir -p "$STORE"
-  (cd "$STORE" && env -u BEADS_DIR BD_DISABLE_METRICS=1 bd init --prefix errand --non-interactive --skip-agents --skip-hooks >/dev/null) && errands_there ||
-    die "할 일 저장소를 만들지 못했습니다: $STORE"
-}
 ok() { printf '  ok   %s\n' "$1"; }
 no() { printf '  없음 %s\n' "$1"; bad=1; }
 todo() { printf '  직접 %s\n' "$1"; }
