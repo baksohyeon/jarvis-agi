@@ -1741,8 +1741,8 @@ def test_first_start():
 
 
 def test_errands():
-    def facts(store):
-        out = subprocess.run([os.path.join(HERE, "jarvis-now")], input="{}", capture_output=True, text=True, env=dict(os.environ, JARVIS_ERRANDS=store)).stdout
+    def facts(store, hook="{}"):
+        out = subprocess.run([os.path.join(HERE, "jarvis-now")], input=hook, capture_output=True, text=True, env=dict(os.environ, JARVIS_ERRANDS=store)).stdout
         return json.loads(out)["hookSpecificOutput"]["additionalContext"]
 
     with tempfile.TemporaryDirectory() as store:
@@ -1761,6 +1761,20 @@ def test_errands():
         errands_seen.clear()
         assert beat_seconds(store) == ERRAND_BEAT_SECONDS
         assert "전화  확인" in facts(store)
+
+        transcript = os.path.join(store, "t.jsonl")
+        open(transcript, "w").close()
+        hook = json.dumps({"session_id": "s", "transcript_path": transcript})
+        assert "전화" in facts(store, hook)
+        assert "전화" not in facts(store, hook) and "same list" in facts(store, hook), "an unchanged list is named once"
+        with open(transcript, "w") as f:
+            f.write('{"isCompactSummary":true}\n')
+        assert "전화" in facts(store, hook), "a compacted conversation is told again"
+        assert "전화" not in facts(store, hook)
+        assert [("전화" in facts(store, hook)) for _ in range(9)].count(True) == 1, "and again every tenth message"
+        bd("create", "--title", "새 일")
+        assert "새 일" in facts(store, hook), "a changed list is told at once"
+        assert "새 일" in facts(store, hook.replace('"s"', '"other"')), "another conversation has not heard it"
 
 
 

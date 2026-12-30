@@ -1,20 +1,40 @@
 #!/bin/sh
-cat > /dev/null
+input=$(cat)
+store=${JARVIS_ERRANDS:-$HOME/.local/share/jarvis-tts/beads}
 battery=$(pmset -g batt | sed -n 's/.*[^0-9]\([0-9]*%\); \([a-zA-Z ]*\);.*/\1 \2/p' | head -1)
 disk=$(df -H / | awk 'NR == 2 { print $4 "B" }')
-store=${JARVIS_ERRANDS:-$HOME/.local/share/jarvis-tts/beads}
-errands=$(BEADS_DIR="$store/.beads" BD_DISABLE_METRICS=1 bd list --json --limit 0 2>/dev/null | python3 -I -c '
-import json, sys
+# Every open errand by name, from Jarvis's own beads store. A failure is said out loud, never read as "none".
+errands=$(BEADS_DIR="$store/.beads" BD_DISABLE_METRICS=1 bd list --json --limit 0 2>/dev/null | HOOK="$input" python3 -I -c '
+import json, os, sys
 try:
     rows = json.load(sys.stdin)
 except ValueError:
     print("UNREADABLE (run bin/setup)")
 else:
     if rows:
-        print(f"{len(rows)} (bd show ID for details): " + "; ".join(r["id"] + " " + r["title"][:40] for r in rows))
+        full = f"{len(rows)} (bd show ID for details): " + "; ".join(r["id"] + " " + r["title"][:40] for r in rows)
+        # A conversation keeps what it was told, so an unchanged list is named once, again after a compaction
+        # and every tenth message. Any doubt prints it in full.
+        try:
+            hook = json.loads(os.environ["HOOK"])
+            with open(hook["transcript_path"], "rb") as f:
+                told = [hook["session_id"], sum(b"\"isCompactSummary\":true" in line for line in f), full]
+            try:
+                with open(sys.argv[1]) as f:
+                    last = json.load(f)
+            except (OSError, ValueError):
+                last = {}
+            quiet = last["quiet"] + 1 if last.get("told") == told and last["quiet"] < 9 else 0
+            with open(sys.argv[1], "w") as f:
+                json.dump({"told": told, "quiet": quiet}, f)
+            if quiet:
+                full = f"{len(rows)}, the same list as given earlier in this conversation"
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        print(full)
     else:
         print("none")
-' | tr -d '"\\\000-\037')
+' "$store.said" | tr -d '"\\\000-\037')
 facts=$(tr -d '"\\\n\t' < "$HOME/.local/share/jarvis-tts/now.txt" 2>/dev/null)
 printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Facts now: %s. Battery %s. Free disk %s. %s Open errands: %s"}}\n' \
   "$(LC_ALL=C date '+%A %Y-%m-%d %H:%M')" "$battery" "$disk" "$facts" "${errands:-UNREADABLE}"
