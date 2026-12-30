@@ -41,8 +41,22 @@ Jarvis is vendor neutral. The coding agent you already use becomes its brain: Co
 
 ## At rest / 쉬는 동안
 
-The sphere shows what is going on. With your calendar connected, a ring closes during the last hour before a meeting. With Rex or Orca, lights in orbit are agents at work and a gold light is one waiting for you. With Orca, stars on the sphere are resident bots.
-구체가 지금 상황을 보여 줍니다. 캘린더를 연결하면 회의 한 시간 전부터 고리가 점점 닫힙니다. Rex나 Orca를 쓰면 도는 빛은 일하는 에이전트, 금색 빛은 나를 기다리는 에이전트입니다. Orca를 쓰면 구체 위의 별이 상주 봇입니다.
+The sphere shows what is going on. With your calendar connected, a ring closes during the last hour before a meeting.
+구체가 지금 상황을 보여 줍니다. 캘린더를 연결하면 회의 한 시간 전부터 고리가 점점 닫힙니다.
+
+## Works with / 함께 쓰면
+
+Jarvis needs none of these. Everything above works without them.
+아래 도구가 없어도 됩니다. 위에 적은 것은 전부 그대로 됩니다.
+
+| With / 있으면 | You also get / 더 되는 것 |
+|---|---|
+| Rex or Orca / Rex 또는 Orca | Approval requests from your other coding agents show up in Jarvis. Lights around the sphere show which agents are working and which one is waiting for you / 다른 코딩 에이전트의 승인 요청이 자비스에 뜹니다. 구체 둘레의 빛으로 일하는 에이전트와 나를 기다리는 에이전트가 보입니다 |
+| Rex | Ask Jarvis to list your agents, start one, hand a task to one, or read what it last wrote / 자비스에게 말로 에이전트 목록 보기, 새로 띄우기, 일 맡기기, 최근 출력 읽기를 시킬 수 있습니다 |
+| Orca | Resident bots appear as stars on the sphere / 상주 봇이 구체 위의 별로 보입니다 |
+
+Use another terminal or agent manager? It can be added the same way. See Contributing.
+다른 터미널이나 에이전트 관리 도구를 쓰나요? 같은 방식으로 추가할 수 있습니다. 기여하기를 보세요.
 
 ## Looks / 시안
 
