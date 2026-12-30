@@ -1402,7 +1402,7 @@ def test_filler():
     t.brain.typed, t.brain.mark = ["내 말"], 0
     heard(t)
     t.fill(time.time() + FILLER_SECONDS + 1)
-    assert said == ["Done."] and t.mode == "listening", (said, t.mode)
+    assert said == ["Done."] and not t.pending, (said, t.mode, t.pending)    # answered; the engine's events move the mode on
 
 
 def test_still_thinking_after_a_filler():
