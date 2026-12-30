@@ -78,7 +78,7 @@ class OpenRoom:
     made = []
 
     def __init__(self, folder):
-        self.seat = type("Seat", (), {"login": os.path.join(folder, "login.json")})
+        self.seat = type("Seat", (), {"company": "Stand In", "login": os.path.join(folder, "login.json")})
         self.path = self.work = folder
         self.desk = os.path.join(folder, "desk")
         self.script, self.process, self.closed = os.path.join(folder, "stand_in.py"), None, False

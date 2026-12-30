@@ -87,6 +87,27 @@ class AtTheDesk(unittest.TestCase):
         self.assertEqual(self.rang, ["tea"])
 
 
+class Errands(unittest.TestCase):
+    def test_every_company_writes_and_reads_and_sees_the_rest_only_when_shared(self):
+        with tempfile.TemporaryDirectory() as home:
+            store = os.path.join(home, "beads")
+            os.mkdir(store)
+            env = dict({k: v for k, v in os.environ.items() if k != "BEADS_DIR"}, HOME=home, BD_DISABLE_METRICS="1")
+            subprocess.run(["bd", "init", "--prefix", "t", "--non-interactive", "--skip-agents", "--skip-hooks"], cwd=store, env=env, capture_output=True, check=True)
+            with patch.dict(os.environ, HOME=home):
+                one, other, shared = ({t.name: t.run for t in desk.errand_tools(company, everything, store)} for company, everything in (("One Co", False), ("Two", False), ("Two", True)))
+                one["errand_add"]("--call", "ring at nine", "they answered")
+                number = json.loads(one["errand_list"]())[0]["id"]
+                self.assertEqual(json.loads(one["errand_list"]()), [{"id": number, "title": "--call"}])
+                self.assertEqual(json.loads(other["errand_list"]()), [])
+                for act in ("errand_note", "errand_close"):
+                    self.assertRaises(desk.Refused, other[act], number, "x")
+                shared["errand_note"](number, "try again")
+                self.assertIn("try again", shared["errand_list"]())
+                one["errand_close"](number, "answered")
+                self.assertEqual(json.loads(shared["errand_list"]()), [])
+
+
 class ThroughTheSeal(unittest.TestCase):
     def test_a_sealed_program_reaches_the_desk_and_no_other_desk(self):
         logins = seal.LOGINS

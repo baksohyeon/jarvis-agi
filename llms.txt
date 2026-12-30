@@ -1,15 +1,15 @@
 # jarvis-agi
 
-> A voice assistant for macOS on Apple silicon. Wake name "Jarvis" or "자비스", a local wake word and voice, a hologram with subtitles, and the user's own coding agent as its brain. It is vendor neutral: Codex, Grok, Claude Code, or another agent that speaks ACP. This file is for the agent that installs or configures it. Speak with the user in their own language.
+> A voice assistant for macOS on Apple silicon. Wake name "Jarvis" or "자비스", a local wake word and voice, a hologram with subtitles, and the user's own coding agent as its brain. It is vendor neutral. This file is for the agent that installs or configures it. Speak with the user in their own language.
 
 ## Install
 
 1. Clone https://github.com/baksohyeon/jarvis-agi into a folder the user keeps, such as ~/jarvis-agi. The app remembers this path. After moving the folder, run `bin/jarvis --app` again.
 2. Choose the brain with the user. See "Brain". If they have only one of the agents listed there, use that one.
-3. Run `bin/setup --check` and read what is missing. It needs `brew install uv ffmpeg` and `xcode-select --install`. Codex, Grok and other ACP agents also need `brew install node`; Claude Code needs `brew install tmux beads` and a signed-in `claude`. Ask before installing Homebrew or the Xcode tools.
-4. Tell the user that the next step downloads about 8 GB and needs about 10 GB of disk space, plus up to 400 MB for an ACP agent. Ask before you start. Then run `bin/setup --brain NAME`, with a name from `brains.json`, or `bin/setup` for Claude Code. With an ACP agent a browser opens, and only the user can sign in. It is safe to run again after a failure.
+3. Run `bin/setup --check` and read what is missing. It needs `brew install uv ffmpeg beads` and `xcode-select --install`. A sealed agent from `brains.json` also needs `brew install node`; the direct connection needs `brew install tmux` and a signed-in `claude` (see "Brain"). Ask before installing Homebrew or the Xcode tools.
+4. Tell the user that the next step downloads about 8 GB and needs about 10 GB of disk space, plus up to 400 MB for a sealed agent. Ask before you start. Then run `bin/setup --brain NAME`, with a name from `brains.json`, or `bin/setup` for the direct connection. With a sealed agent a browser opens, and only the user can sign in. It is safe to run again after a failure.
 5. Play the voice: `afplay ~/.local/share/jarvis-tts/voice/ref.wav`. Ask whether the user likes it. See "Voice" to change it.
-6. Before the microphone is allowed, tell the user: the name is heard on this Mac only. Once Jarvis is awake, with an ACP agent such as Codex or Grok the sound stays on this Mac, and the text and the time go to that agent's company under the user's account there. With Claude Code the sound from the microphone, including other people nearby, and the text go to Anthropic under their Claude account. The conversation is also kept as text in `~/.local/share/jarvis-tts/conversation.log`. Then run `bin/jarvis --app`. macOS asks for the microphone, and only the user can allow it.
+6. Before the microphone is allowed, tell the user: the name is heard on this Mac only. Once Jarvis is awake, with a sealed agent the sound stays on this Mac, and the text and the time go to that agent's company under the user's account there. With the direct connection the sound from the microphone, including other people nearby, and the text go to Anthropic under their Claude account. The conversation is also kept as text in `~/.local/share/jarvis-tts/conversation.log`. Then run `bin/jarvis --app`. macOS asks for the microphone, and only the user can allow it.
 7. Ask how to address the user, which languages they speak and what they work on. Write the answers into `jarvis-notes.md`. Put no secrets in it. Git ignores this file.
 8. Offer to enrol the user's voice. See "Owner". Without this step Jarvis obeys anyone it hears, and takes approval only by click or typing.
 9. Ask the user to say "Jarvis, what time is it?" Check the answer in `~/.local/share/jarvis-tts/conversation.log`. Do not report success before you see it there.
@@ -18,20 +18,20 @@ Memory use, measured on an M4 Max with 64 GB right after start: about 9 GB with 
 
 ## Brain
 
-- Jarvis does not favour a vendor. Use the agent the user already has, and do not rank them. The agents are connected in two ways, described below. Neither is the better one: one reaches less and is held tighter, the other reaches more and is held only by the approval gate.
-- Codex, Grok and other agents that speak ACP are entries in `brains.json`. To use one: `bin/brain NAME`, then restart Jarvis. Run it again after an update, because the settings are copied when it is picked. To add another vendor, write an entry like the ones there: its packages, sign-in, command and settings. It gets a sign-in of its own, so the user's own agent stays signed in. It runs in a macOS sandbox, cannot read the user's files, and has only Jarvis's own tools: timers, opening apps and, with Rex or Orca, other agents there. Those agents run outside the sandbox, and what the brain reads from their screens goes to the brain's company. It has no calendar, mail or Slack yet, and it does not look around by itself.
+- Jarvis does not favour a vendor. Use the agent the user already has, and do not rank them. Agents are connected in two ways: sealed, as entries in `brains.json`, or direct, which today works with Claude Code only. Neither is the better one: one reaches less and is held tighter, the other reaches more and is held only by the approval gate.
+- Sealed agents are those that speak ACP, listed in `brains.json`. To use one: `bin/brain NAME`, then restart Jarvis. Run it again after an update, because the settings are copied when it is picked. To add another vendor, write an entry like the ones there: its packages, sign-in, command and settings. It gets a sign-in of its own, so the user's own agent stays signed in. It runs in a macOS sandbox, cannot read the user's files, and has only Jarvis's own tools: errands, timers, opening apps and, with Rex or Orca, other agents there. Those agents run outside the sandbox, and what the brain reads from their screens goes to the brain's company. It has no calendar, mail or Slack yet, and it does not look around by itself.
 - The account must have no apps connected, such as Slack or mail. Those run on that company's servers, where neither the sandbox nor Jarvis's approval reaches. Before the sign-in, tell the user this. If they have only one account, they can disconnect its apps in that account's settings, which also disconnects them for their normal use.
 - At every start Jarvis also checks that the brain's own settings turn connectors off, and refuses to start the brain otherwise. That is a second lock, not a replacement for a clean account.
 - The time, simple timers and the list of agents in Rex and Orca are answered on this Mac without asking the brain.
 - If the brain reaches for a tool that is not Jarvis's, it is switched off and stays off until the user runs `bin/brain NAME` again. That happens when the call begins, so it limits the damage and does not rule it out.
-- `jarvis-notes.md`, the next meetings, open errands, battery and agent status stay on this Mac, except the names and states of agents in Rex and Orca when the brain looks them up. Only if the user wants Jarvis to know them, run `bin/brain NAME --share-notes`, which sends them to that brain's company.
-- Claude Code is connected the other way: directly, outside the sandbox, with the user's shell, files and connected services. Only the approval gate holds it; see "Problems". Switch to it with `bin/brain --reset`.
+- `jarvis-notes.md`, the next meetings, open errands, battery and agent status stay on this Mac, except the names and states of agents in Rex and Orca when the brain looks them up, and the titles of errands that this brain's company recorded itself. Only if the user wants Jarvis to know them, run `bin/brain NAME --share-notes`, which sends them to that brain's company.
+- The direct connection runs outside the sandbox, with the user's shell, files and connected services. Only the approval gate holds it; see "Problems". Switch to it with `bin/brain --reset`.
 - What is missing: `bin/brain --check`.
 - Tried with the real agents: Codex for conversation in Korean and English, timers, opening apps and handing work to agents in Rex; Grok for conversation, a timer, an approval card and handing work to agents in Rex. Not tried yet: an approval card with Codex, and Grok by voice.
 
 ## Spare brain
 
-- Optional. When the internet is gone, a model on this Mac answers in place of the brain, whichever brain is chosen. It can talk, open apps and set timers. It cannot reach mail, the web, files or other agents, and says so.
+- Optional. When the internet is gone, a model on this Mac answers in place of the brain, whichever brain is chosen. It can talk, open apps, set timers and use the errands. It cannot reach mail, the web, files or other agents, and says so.
 - Offer it to the user. It downloads 16 GB and needs 20 GB of free disk space, so ask first. Then run `bin/setup --spare`. It is safe to run again after a failure. Restart Jarvis afterwards.
 - It installs Meta's `muse-inference` and the model Muse Glimmer 1.5 30B (`meta-models/Muse-Glimmer-1.5-30B-ExecuTorch` on Hugging Face), both Apache-2.0, with no sign-in.
 - The first answer took 41 seconds while the model loaded, and later ones 3 to 5 seconds, on an M4 Max with 64 GB. The model has to fit in memory next to everything else, so advise against it on a Mac with 24 GB or less. Those are not measured.
@@ -59,21 +59,22 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - Character and rules: `jarvis.md`
 - What it knows about the user: `jarvis-notes.md`
 - Lighter speech recognition for a small Mac: quit Jarvis, then `open --env JARVIS_WHISPER=turbo ~/Applications/Jarvis.app`. It understands Korean less well.
-- With Claude Code, a separate account for Jarvis: sign in once with `CLAUDE_CONFIG_DIR=~/.local/share/jarvis-tts/claude claude` in this folder, and trust the folder.
+- With the direct connection, a separate account for Jarvis: sign in once with `CLAUDE_CONFIG_DIR=~/.local/share/jarvis-tts/claude claude` in this folder, and trust the folder.
 - Other looks, and how to design a new one with several agents: `looks/README.md`
 - Another hologram: move the shader and shapes of a file in `looks/` into `bin/hologram.swift`, then run `bin/setup`. Do not run a file in `looks/` in its place, because clicking to approve does not work there.
 - Button bar under the hologram: right-click the hologram to hide it or bring it back.
 - Microphone: mute with the bar under the hologram or Ctrl+Option+M. Hold to talk: right-click the hologram, choose 눌러서 말하기, then hold Ctrl+Option+T.
-- Off until the user asks: speaking up about something worth saying (`python3 bin/jarvis_thought.py on`), and a short summary of past conversations for the brain (`python3 bin/jarvis_memory.py on`, Claude Code only). Run these while Jarvis is off.
+- Off until the user asks: speaking up about something worth saying (`python3 bin/jarvis_thought.py on`), and a short summary of past conversations for the brain (`python3 bin/jarvis_memory.py on`, direct connection only). Run these while Jarvis is off.
 - How readily it speaks up about waiting agents: `python3 bin/jarvis_interrupt.py eager`, `normal` or `quiet`.
-- Calendar and mail: with Claude Code, the user connects them there with `/mcp`. The agents from `brains.json` have none yet; see "Brain".
-- Rex and Orca are optional. With them, Jarvis shows approval requests from other coding agents. A brain from `brains.json` can also list the agents there, start a new one, hand a task to one whose input is ready, and read its recent output. Tried in Rex with Codex, Claude Code, Grok, Cursor, Muse, Antigravity and OpenClaude; in Orca, with fewer agents.
+- Calendar and mail: with the direct connection, the user connects them in the agent with `/mcp`. The agents from `brains.json` have none yet; see "Brain".
+- Rex and Orca are optional. With them, Jarvis shows approval requests from other coding agents. A brain from `brains.json` can also list the agents there, start a new one, hand a task to one whose input is ready, and read its recent output. Tried in Rex with Codex, Grok, Cursor, Muse, Antigravity, Claude Code and OpenClaude; in Orca, with fewer agents.
 
 ## Errands
 
-- What the user asks for and Jarvis cannot finish at once is kept in its own [beads](https://github.com/gastownhall/beads) store, `~/.local/share/jarvis-tts/beads`, apart from any beads the user already has. Read it with `bd -C ~/.local/share/jarvis-tts/beads list`.
-- `bin/setup` creates the store and moves the lines of an older `errands.md` into it, keeping the old file as `errands.md.moved`. After an update, run `bin/setup` again; until then Jarvis says the errands are unreadable.
-- Claude Code writes errands. The agents from `brains.json` cannot; if `bd` is installed they can be told the open ones with `--share-notes`.
+- Errands are Jarvis's to-do list, not a feature of any brain. What the user asks for and Jarvis cannot finish at once is kept in a [beads](https://github.com/gastownhall/beads) store of its own, `~/.local/share/jarvis-tts/beads`, apart from any beads the user already has. Read it with `BD_DISABLE_METRICS=1 bd -C ~/.local/share/jarvis-tts/beads list`. beads is required.
+- `bin/setup` creates the store and moves the lines of an older `errands.md` into it, keeping the old file as `errands.md.moved`. After an update, run `bin/setup` again; until then the errands cannot be read.
+- Every brain records and reads errands. A directly connected agent runs `bd` itself. An agent from `brains.json` stays sealed and uses Jarvis's errand tools. Without `--share-notes` it reads back only the titles of errands recorded by its own company; with it, all open errands and their notes. The spare brain uses the same tools on this Mac.
+- Only a directly connected agent carries on with errands by itself. Sealed brains act on them when the user speaks to them.
 - Jarvis turns off `bd`'s anonymous usage metrics for its own calls. The user's own `bd` settings are not changed.
 
 ## Problems
@@ -82,7 +83,7 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - App log: `~/Library/Logs/jarvis.log`
 - Slow answers: `bin/jarvis-latency` shows where the time went in each turn. It keeps numbers only, in `~/.local/share/jarvis-tts/latency.jsonl`.
 - No reaction to the name: check the microphone permission and the input device in System Settings.
-- Keep the approval gate `bin/jarvis_gate.py` on. It holds only the short list in that file, such as `rm -r` and forced pushes. It is not a sandbox: other commands and connectors can run without asking, and the user's own Claude Code settings, deny rules and hooks are not loaded. Tell the user this before the first start. This paragraph is about Claude Code. For the agents from `brains.json`, see "Brain".
+- Keep the approval gate `bin/jarvis_gate.py` on. It holds only the short list in that file, such as `rm -r` and forced pushes. It is not a sandbox: other commands and connectors can run without asking, and the user's own agent settings, deny rules and hooks are not loaded. Tell the user this before the first start. This paragraph is about the direct connection. For the agents from `brains.json`, see "Brain".
 
 ## Changing the code
 

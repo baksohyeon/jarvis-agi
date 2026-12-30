@@ -1,4 +1,5 @@
 import glob, json, os, socket, subprocess, sys, threading, time, urllib.request
+import jarvis_desk
 
 HOME = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 DATA = os.path.expanduser("~/.local/share/jarvis-tts")
@@ -28,6 +29,9 @@ TOOLS = [
     {"type": "function", "function": {"name": "timer", "description": "Start a countdown timer.", "parameters": {
         "type": "object", "properties": {"minutes": {"type": "number"}}, "required": ["minutes"]}}},
 ]
+
+ERRAND_TOOLS = {tool.name: tool for tool in jarvis_desk.errand_tools("spare", True)}
+TOOLS += [{"type": "function", "function": {"name": t.name, "description": t.about, "parameters": t.listed()["inputSchema"]}} for t in ERRAND_TOOLS.values()]
 
 
 def reachable():
@@ -205,6 +209,9 @@ class Spare:
                 bell.daemon = True
                 bell.start()
                 return "started. It is lost if you are restarted, so promise no more than that"
+            tool = ERRAND_TOOLS.get(call["name"])
+            if tool and tool.fits(given):
+                return jarvis_desk.carry_out(tool, given)
             return "unknown tool"
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as e:
             return "failed: %r" % e

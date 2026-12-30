@@ -1,4 +1,4 @@
-import json, os, socket, subprocess, sys, threading
+import json, os, re, socket, subprocess, sys, threading
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -7,6 +7,8 @@ import jarvis_crew, jarvis_orca, jarvis_rex
 APPS = ("/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities", "/System/Library/CoreServices", os.path.expanduser("~/Applications"))
 CALLS_IN_A_TURN, LINE_MOST, TIMER_MOST = 12, 100_000, 24 * 60
 NAME = "jarvis"
+ERRANDS = os.path.expanduser("~/.local/share/jarvis-tts/beads")
+WORDS_MOST = 500
 CREW = jarvis_crew.Crew((jarvis_rex.Rex(), jarvis_orca.Orca()))
 KINDS: dict[str, tuple[type, ...]] = {"string": (str,), "number": (int, float), "integer": (int,)}
 
@@ -146,6 +148,53 @@ def find_app(name):
     return ""
 
 
+def errand_tools(company, everything, store=ERRANDS):
+    label = "told-" + re.sub(r"[^a-z0-9]+", "-", company.lower())
+
+    def bd(*args):
+        env = dict(os.environ, BEADS_DIR=os.path.join(store, ".beads"), BD_DISABLE_METRICS="1")
+        done = subprocess.run(["bd", *args, "--json"], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=10)
+        if done.returncode:
+            raise Refused("the errand store did not take it")
+        return json.loads(done.stdout)
+
+    def rows():
+        return bd("list", "--limit", "0", *(() if everything else ("--label", label)))
+
+    def words(text):
+        if not text.strip():
+            raise Refused("it needs some words")
+        return text.strip()[:WORDS_MOST]
+
+    def known(number):
+        if number not in [row["id"] for row in rows()]:
+            raise Refused("there is no open errand with that id that you may see")
+        return number
+
+    def listed():
+        shown = ("id", "title", "notes", "acceptance_criteria") if everything else ("id", "title")
+        return json.dumps([{key: row[key] for key in shown if key in row} for row in rows()], ensure_ascii=False)
+
+    def add(title, next_step, proof):
+        row = bd("create", "--title=" + words(title), "--notes=next: " + words(next_step), "--acceptance=" + words(proof), "--labels=" + label)
+        return "Kept as %s." % row["id"]
+
+    def note(id, next_step):
+        bd("update", known(id), "--append-notes=next: " + words(next_step))
+        return "Noted on %s." % id
+
+    def close(id, proof):
+        bd("close", known(id), "--reason=" + words(proof))
+        return "Closed %s." % id
+
+    return (
+        Tool("errand_list", "Read the open errands, Jarvis's to-do store for the boss.", {}, listed, asks=False),
+        Tool("errand_add", "Keep something the boss asked for that you cannot finish now.", {"title": "string", "next_step": "string", "proof": "string"}, add, asks=False),
+        Tool("errand_note", "Write down the next step of an open errand.", {"id": "string", "next_step": "string"}, note, asks=False),
+        Tool("errand_close", "Close an errand, only when you have seen the proof that it is done.", {"id": "string", "proof": "string"}, close, asks=False),
+    )
+
+
 def tools(on_timer):
     def timer(minutes, what):
         if not 0 < minutes <= TIMER_MOST:
@@ -159,7 +208,7 @@ def tools(on_timer):
         Tool("open_app", "Open an app on the boss's Mac by its name.", {"name": "string"}, open_app, asks=False),
         Tool("agent_list", "Find the coding agents running in Rex and Orca on this Mac, with their address, kind, state and title."
              " Leave where empty for both, or pass rex or orca.", {"where": "string"}, CREW.list, asks=False),
-        Tool("agent_start", "Start a new agent on a task. kind is codex, claude, grok, cursor, muse, agy or openclaude (which runs DeepSeek here); empty means codex."
+        Tool("agent_start", "Start a new agent on a task. kind is codex, grok, cursor, muse, agy, claude or openclaude (which runs DeepSeek here); empty means codex."
              " where is rex or orca; empty uses the one that is running. directory is the project folder; empty uses the usual one.",
              {"kind": "string", "where": "string", "directory": "string", "task": "string"}, CREW.start, asks=False),
         Tool("agent_send", "Give a task to an agent that is already running. Use its exact address from agent_list.",
