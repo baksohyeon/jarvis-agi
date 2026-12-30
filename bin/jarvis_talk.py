@@ -1147,7 +1147,7 @@ class Talk:
             self.speech_at = self.engine_at
         elif kind == "heard":
             self.lap = {"speech": self.speech_at or self.engine_at, "heard": self.engine_at, "wait": float(e.get("wait") or 0)}
-        elif kind == "saying" and "answer" in self.lap and e.get("text") == self.answer:
+        elif kind == "saying" and "answer" in self.lap and e.get("text") and re.sub(r"[*_`#]+", "", self.answer).strip().startswith(e["text"]):
             self.keep_lap(self.engine_at)
         if kind == "speech":
             self.seen = self.light.ticket if time.time() - self.light.shown_at >= SEEN_SECONDS else 0

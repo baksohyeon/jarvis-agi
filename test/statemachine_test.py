@@ -1245,6 +1245,19 @@ class Laps(Case):
         self.assertIsNone(talk.lap_record({"speech": 1.0, "heard": 2.0, "wait": 0.5}, 9.0))
         self.assertIsNone(talk.lap_record({}, 9.0))
 
+    def test_an_answer_of_several_sentences_is_recorded_when_its_first_is_spoken(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "latency.jsonl")
+            with unittest.mock.patch.object(talk, "LAPS", path):
+                t = self.talk()
+                t.mode, t.behind, t.order = "listening", lambda work: None, lambda **what: True
+                t.brain.take, t.brain.ask = lambda: None, lambda *a: True
+                t.event({"event": "speech", "over": False})
+                t.event({"event": "heard", "text": "오늘 회의 몇 개야?", "cut": "", "wait": 0.5})
+                t.reply("**Two**, boss. The first is at noon.")
+                t.event({"event": "saying", "text": "Two, boss."})
+            self.assertTrue(os.path.exists(path))
+
     def test_a_whole_turn_writes_one_line_without_any_words(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "latency.jsonl")
