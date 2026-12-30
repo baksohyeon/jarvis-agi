@@ -22,8 +22,7 @@ Jarvis is vendor neutral. The coding agent you already use becomes its brain: Co
 
 | Brain / 두뇌 | Account / 계정 | What it can reach / 닿는 것 |
 |---|---|---|
-| Codex, Grok and others / Codex, Grok 등 | ChatGPT, Grok or that agent's, with no apps connected / ChatGPT, Grok 또는 그 에이전트의 계정, 연결된 앱 없이 | Talk, timers, opening apps, and handing work to agents in Rex, from inside a sandbox / 대화, 타이머, 앱 열기, Rex 에이전트에게 일 맡기기. 샌드박스 안에서 |
-| Claude Code | Claude | Commands, files, your connected services / 명령, 파일, 연결된 서비스 |
+| Codex, Grok, Claude Code or another / Codex, Grok, Claude Code 등 | Your own account with that agent / 그 에이전트에 쓰는 내 계정 | Talk, timers, opening apps, and handing work to agents in Rex. Some agents also reach commands, files and connected services, when their own setup allows it / 대화, 타이머, 앱 열기, Rex 에이전트에게 일 맡기기. 에이전트 설정이 허용하면 명령, 파일, 연결된 서비스까지 |
 
 ## Good to know / 알아 두세요
 
