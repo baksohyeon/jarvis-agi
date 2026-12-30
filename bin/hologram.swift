@@ -952,7 +952,8 @@ final class Writing: LitPanel, NSTextFieldDelegate {
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let edits: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)), "a": #selector(NSResponder.selectAll(_:))]
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, let key = event.charactersIgnoringModifiers, let edit = edits[key] {
+        // as the layout types it with command held: a Korean layout ignoring modifiers gives ㅍ for V
+        if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command, let key = event.characters(byApplyingModifiers: .command)?.lowercased(), let edit = edits[key] {
             return NSApp.sendAction(edit, to: nil, from: self)
         }
         return super.performKeyEquivalent(with: event)
