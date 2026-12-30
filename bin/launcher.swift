@@ -36,7 +36,15 @@ while true {
     if asked || !crashed { exit(child.terminationStatus) }
     crashes = crashes.filter { Date().timeIntervalSince($0) < restartWindow } + [Date()]
     note("Jarvis ended by \(child.terminationReason == .uncaughtSignal ? "signal" : "exit code") \(child.terminationStatus), \(crashes.count) in the last ten minutes")
-    if crashes.count > restartLimit { exit(1) }
+    if crashes.count > restartLimit {
+        note("gave up")
+        let told = Process()
+        told.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        told.arguments = ["-e", "display notification \"계속 꺼져서 다시 켜지 않습니다. ~/Library/Logs/jarvis.log 를 확인해 주세요\" with title \"자비스가 꺼졌습니다\""]
+        try? told.run()
+        told.waitUntilExit()
+        exit(1)
+    }
     sleep(restartPause)
     lock.withLock { child = jarvis() }
 }

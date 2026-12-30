@@ -1,6 +1,6 @@
 import ast, json, os, random, re, shlex, subprocess, tempfile, threading, time, uuid, difflib, unicodedata, shutil
 from typing import NamedTuple
-import jarvis_acp, jarvis_approve, jarvis_gate, jarvis_seal
+import jarvis_acp, jarvis_approve, jarvis_gate, jarvis_memory, jarvis_seal
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 HOME = os.path.dirname(HERE)
@@ -222,10 +222,28 @@ class Brain:
         if not os.path.exists(notes):
             shutil.copyfile(os.path.join(HOME, "jarvis-notes.template.md"), notes)
 
+    @staticmethod
+    def keep_notes():
+        with open(os.path.join(HOME, "jarvis-notes.md"), "rb") as f:
+            now = f.read()
+        folder = os.path.expanduser("~/.local/share/jarvis-tts/notes-backup")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        kept = sorted(os.listdir(folder))
+        if kept:
+            with open(os.path.join(folder, kept[-1]), "rb") as f:
+                if f.read() == now:
+                    return
+        with open(os.path.join(folder, time.strftime("%Y-%m-%d-%H%M%S.md")), "wb") as f:
+            f.write(now)
+
     def _open(self):
         self.notes_ready()
+        try:
+            self.keep_notes()
+        except OSError as e:    # a backup that fails must not keep the brain shut
+            self.on_error("메모 백업에 실패했습니다: %s" % e)
         session = str(uuid.uuid4())
-        persona = "".join(open(os.path.join(HOME, f), encoding="utf-8").read() + "\n" for f in ("jarvis.md", "jarvis-notes.md"))
+        persona = "".join(open(os.path.join(HOME, f), encoding="utf-8").read() + "\n" for f in ("jarvis.md", "jarvis-notes.md")) + jarvis_memory.recall()
         tmux("kill-server", check=False)
         env = [x for k in ("REX_BLOCK", "REX_SERVER", "REX_SESSION", "CLAUDECODE") for x in ("-u", k)]
         own = account()
@@ -395,7 +413,7 @@ class Brain:
             if self.block != block:
                 return
             time.sleep(.1)
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             rest, quiet = "", False
             while self.block == block:
                 rest += f.readline()
@@ -405,7 +423,7 @@ class Brain:
                 line, rest = rest, ""
                 try:
                     quiet = self.read(json.loads(line), quiet)
-                except ValueError as e:
+                except Exception as e:    # this thread is the only way his answers arrive
                     self.on_error("답을 읽지 못했습니다: %s" % e)
 
     def read(self, entry, quiet):
@@ -462,21 +480,36 @@ NO_CARD = Card("", "")
 
 
 class Light:
-    def __init__(self, on_click=lambda what: None):
+    def __init__(self, on_click=lambda what: None, on_fail=lambda text: None):
+        self.on_fail, self.broken = on_fail, False
         self.process, self.lock, self.on_click = None, threading.Lock(), on_click
         self.approving, self.shown_at, self.ticket, self.mode, self.world = "", 0, 0, "off", {}
+        self.stays, self.mic = False, {}
 
     def clicks(self, process):
+        def press(what):
+            try:
+                self.on_click(what)
+            except Exception as e:    # one failed button must not deafen all the others
+                self.on_fail("화면에서 누른 것을 처리하지 못했습니다(%s): %r" % (what.partition(" ")[0], e))
         for line in process.stdout:
-            self.on_click(line.strip())
+            press(line.strip())
+        press("release")    # a hologram that is gone can no longer let go of the key
 
     def show(self, **what):
+        failed = self._show(what)
+        if failed and not self.broken:
+            self.broken = True    # once: telling of it comes back here
+            self.on_fail("홀로그램 화면을 띄우지 못했습니다: %s" % failed)
+
+    def _show(self, what):
         with self.lock:
             if "approve" in what:
                 if what["approve"] != self.approving:
                     self.approving, self.shown_at, self.ticket = what["approve"], time.time(), self.ticket + 1
                 what["ticket"] = self.ticket
             self.mode = what.get("mode", self.mode)
+            self.mic = what.get("mic", self.mic)
             if what.get("world", self.world) == self.world:
                 what.pop("world", None)
             self.world = what.get("world", self.world)
@@ -484,27 +517,34 @@ class Light:
                 return
             try:
                 if not self.process or self.process.poll() is not None:
-                    if self.mode == "off" and not self.approving:
+                    if self.mode == "off" and not self.approving and not self.stays:
                         return
-                    what = dict({"approve": self.approving, "ticket": self.ticket, "mode": self.mode, "world": self.world}, **what)
+                    what = {"approve": self.approving, "ticket": self.ticket, "mode": self.mode, "world": self.world, **({"mic": self.mic} if self.mic else {}), **what}
                     self.process = subprocess.Popen([HOLOGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                     stderr=None, text=True, bufsize=1)
                     threading.Thread(target=self.clicks, args=(self.process,), daemon=True).start()
                 self.process.stdin.write(json.dumps(what) + "\n")
-            except (OSError, ValueError):
+                self.broken = False
+            except (BrokenPipeError, ValueError):
                 self.process = None
+            except OSError as e:
+                self.process = None
+                return e
 
     def close(self):
+        self.stays = False
         if self.process:
             self.process.terminate()
 
 
 class Talk:
     def __init__(self, note, aloud=lambda text: None, mind=None):
-        self.light, self.aloud, self.beat_at = Light(self.click), aloud, 0
+        self.light, self.aloud, self.beat_at = Light(self.click, lambda text: self.fail(text)), aloud, 0
+        self.alarm = lambda text: None    # puts a failure where the owner sees it; the app sets it
         self.restarts, self.said_early, self.saying, self.asked = [], "", "", None
         self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes: None
         self.engine = self.resting = None
+        self.input, self.mic_muted, self.held = "voice", False, False
         self.deaf = self.knows_owner = self.company = self.sure = self.called_out = False
         self.before_speech = 0
         self.turn, self.pending, self.spoke, self.filler, self.filler_at = threading.RLock(), False, False, "", 0
@@ -515,9 +555,13 @@ class Talk:
         self.watches, self.answers, self.recent = 0, 0, []
         self.note, self.mode, self.heard_at, self.muted = note, "", 0, False
         self.gate, self.lock = jarvis_gate.Gate(self.draw), threading.Lock()
-        self.brain = (mind or Brain)(self.reply, note, self.bridged, self.written, self.ring, gate=self.gate)
+        self.brain = (mind or Brain)(self.reply, self.fail, self.bridged, self.written, self.ring, gate=self.gate)
         self.other, self.drawing = "", threading.Lock()
         self.card, self.seen, self.answered_at, self.confirming = NO_CARD, 0, 0, 0
+
+    def fail(self, text):
+        self.note(text)
+        self.alarm(text)
 
     def look(self):
         if not self.mode:
@@ -571,7 +615,7 @@ class Talk:
         choice, card, ticket = jarvis_gate.verdict(text), self.card, self.light.ticket
         if not choice or not card.text or ticket != self.seen:
             return False
-        self.note("나: " + text)
+        self.note(("나: (typed) " if typed else "나: ") + text)
         self.brain.drop()
         if self.mode not in ("", "waking"):
             self.mode = "listening"
@@ -598,6 +642,9 @@ class Talk:
 
     def click(self, what="click"):
         what, _, ticket = what.partition(" ")
+        if what in ("talk", "release"):
+            self.press() if what == "talk" else self.release()
+            return
         if what in ("approve", "deny") and ticket != str(self.light.ticket):
             self.note("화면의 내용이 바뀌어 누르지 않았습니다")
             self.draw()
@@ -647,12 +694,57 @@ class Talk:
             self.heard(text, "", "typed")
         elif not self.decided(text, True):
             self.pending, self.stopped, self.spoke = True, False, False
-            self.note("나: " + text)
+            self.note("나: (typed) " + text)
             self.light.show(who="you", text=text, mode=self.look())
             if not self.brain.ask(text, "typed"):
                 self.pending = False
                 self.note("말이 전해졌는지 확인하지 못했습니다")
                 self.light.show(who="jarvis", text=LOST, mode=self.look())
+
+    def microphone(self):
+        """What the engine does with the microphone. It is a matter apart from being awake."""
+        if self.mic_muted:
+            return "closed"
+        return "open" if self.input == "voice" else "held" if self.held else "released"
+
+    def show_mic(self):
+        self.light.show(mic={"input": self.input, "muted": self.mic_muted})
+
+    def set_mic(self, input=None, muted=None):
+        with self.power:
+            self.input = input or self.input
+            self.mic_muted = self.mic_muted if muted is None else muted
+            self.held = False
+            how = self.microphone()
+        self.order(mic=how)
+        self.show_mic()
+        if how != "open":
+            self.behind(self.brain.drop)    # dictation records by itself, so it has to end as well
+        if how != "closed":
+            return
+        self.deaf = False
+        if self.mode == "hearing":
+            self.mode = "thinking" if self.pending else "listening"
+        elif self.mode:
+            self.light.show(mode=self.look())
+
+    def press(self):
+        if self.input != "ptt" or self.mic_muted or self.held or self.mode == "waking":
+            return
+        if not self.mode:
+            self.toggle()
+            return
+        self.held = True
+        if self.mode == "standby":
+            self.mode = "listening"    # the key is as good as his name
+        self.heard_at = self.before_speech = time.time()
+        self.quiet_until, self.called_out, self.company = 0, False, False
+        self.order(mic="held")
+
+    def release(self):
+        if self.held:
+            self.held = False
+            self.order(mic=self.microphone())
 
     def toggle(self):
         with self.power:
@@ -670,19 +762,24 @@ class Talk:
             self.note("대화 실패: %s" % e)
             self.stop()
             return
+        self.open_brain()
+
+    def open_brain(self):
+        """Everything typing needs; the microphone is not part of it."""
         try:
             self.gate.open()
             self.brain.open()
             self.beat()
         except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
-            self.note("두뇌를 켜지 못했습니다: %s" % (getattr(e, "stderr", None) or e))
+            self.fail("두뇌를 켜지 못했습니다: %s" % (getattr(e, "stderr", None) or e))
 
     def start_engine(self, run):
         with open_log() as log, self.power:
             if run != self.run or self.engine:
                 return False
             self.heard_at, self.resting, self.knows_owner = time.time(), None, enrolled()
-            self.engine = subprocess.Popen([CONVERSE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
+            self.engine = subprocess.Popen([CONVERSE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1,
+                                           env=dict(os.environ, JARVIS_MICROPHONE=self.microphone()))
             threading.Thread(target=self.events, args=(self.engine,), daemon=True).start()
             return True
 
@@ -690,7 +787,7 @@ class Talk:
         now = time.time()
         self.restarts = [t for t in self.restarts if now - t < RESTART_SECONDS] + [now]
         if len(self.restarts) > MAX_RESTARTS:
-            self.note("음성 엔진이 계속 꺼집니다. %s 를 확인해 주세요" % LOG)
+            self.fail("음성 엔진이 계속 꺼집니다. %s 를 확인해 주세요" % LOG)
             self.stop()
             return
         with self.power:
@@ -700,10 +797,14 @@ class Talk:
         self.note("음성 엔진이 꺼져서 다시 켭니다")
         self.behind(self.brain.drop)
         time.sleep(1)
-        self.start_engine(run)
+        try:
+            self.start_engine(run)
+        except OSError as e:
+            self.fail("음성 엔진을 다시 켜지 못했습니다: %s" % e)
+            self.stop()
 
     def stop(self):
-        self.pending, self.filler_at = False, 0
+        self.pending, self.filler_at, self.held = False, 0, False
         with self.power:
             engine, self.engine, self.deaf, self.mode, self.run = self.engine, None, False, "", self.run + 1
         self.behind(self.brain.drop)
@@ -714,8 +815,8 @@ class Talk:
         def run():
             try:
                 work()
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
-                self.note("받아쓰기 실패: %s" % e)
+            except Exception as e:
+                self.fail("받아쓰기 실패: %s" % e)
         threading.Thread(target=run, daemon=True).start()
 
     def subtitle(self, said, ko):
@@ -885,6 +986,7 @@ class Talk:
                     self.light.show(who="jarvis", text=said, ko=ko)
             elif self.mode:
                 self.note("음성으로 말하지 못했습니다")
+                self.alarm("음성으로 말하지 못했습니다: " + said)
                 self.rest()
 
     def speak_up(self, text, ko=""):
@@ -908,6 +1010,8 @@ class Talk:
         if quiet and time.time() - self.heard_at > quiet and self.mode == "thinking" and self.pending and self.brain.working():
             self.heard_at = time.time()
         elif quiet and time.time() - self.heard_at > quiet:
+            if self.mode == "thinking" and self.pending:
+                self.alarm("답을 받지 못했습니다. 다시 말씀해 주세요")
             self.pending, self.mode = False, "standby"
             self.behind(self.brain.drop)
 
@@ -917,8 +1021,8 @@ class Talk:
                 return
             try:
                 self.event(json.loads(line))
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as e:
-                self.note("대화 실패: %s" % e)
+            except Exception as e:    # this thread is all that hears the engine
+                self.fail("대화 실패: %s" % e)
                 self.pending, self.mode = False, "listening"
         if engine is self.engine:
             self.engine_died()
@@ -943,7 +1047,11 @@ class Talk:
             self.saying = e["text"]
             self.light.show(who="jarvis", text=e["text"], ko=self.korean.get(e["text"]) or KOREAN.get(e["text"], ""))
             return
-        if not self.mode:
+        if not self.mode or (self.mic_muted and kind in ("speech", "mine", "other")):
+            return
+        if kind == "nothing":
+            if self.mode == "hearing":
+                self.mode = "thinking" if self.pending else "listening"
             return
         if kind == "stranger" and not self.pending and (self.mode != "standby" or e.get("named")):
             self.light.show(**{"pass": True})
@@ -976,7 +1084,7 @@ class Talk:
             if kind == "stranger":
                 self.leave_out()
         elif kind == "error":
-            self.note(e["text"])
+            self.fail(e["text"])
         elif kind == "heard":
             self.company = (self.company or self.called_out) and called(e["text"]) is None
             self.called_out = False
@@ -988,7 +1096,7 @@ class Talk:
 
     def dictate(self):
         with self.brain.hands:
-            if not self.company:
+            if not self.company and self.microphone() == "open":
                 self.brain.dictate()
 
     def captions(self):
@@ -1015,6 +1123,7 @@ class Talk:
             self.behind(self.dictate)
             return
         self.light.show(who="you", text=text)
+        mark = "나: (typed) " if kind == "typed" else "나: "
         if self.decided(asked or text, kind == "typed"):
             self.behind(self.dictate)
             return
@@ -1022,14 +1131,14 @@ class Talk:
         if STOP.match((asked or text).strip()):
             self.pending, self.stopped, self.quiet_until = False, True, time.time() + QUIET_SECONDS
             self.order(hush=True)
-            self.note("나: " + text)
+            self.note(mark + text)
             self.brain.drop()
             self.brain.interrupt()
             self.behind(self.dictate)
             return
         order = gesture(text)
         if order and lab(order):
-            self.note("나: " + text)
+            self.note(mark + text)
             self.brain.drop()
             self.behind(self.dictate)
             return
@@ -1041,7 +1150,7 @@ class Talk:
             self.light.show(flare=True)
         better = self.brain.take()
         self.behind(self.watch)
-        self.note("나: " + (better or text))
+        self.note(mark + (better or text))
         if better is not None:
             self.light.show(who="you", text=better or text)
         if better or better is None and self.brain.ask((("(cut you off at: %s) " % cut[:200]) if cut else "") + text, *(("typed",) if kind == "typed" else ())):
@@ -1470,6 +1579,9 @@ def test_light_comes_back():
         light.process = None
         light.show(level=.3)
         assert sent[-1]["mode"] == "listening", "a new hologram learns the mode, or it stays invisible"
+        light.process, light.stays = None, True
+        light.show(mode="off")
+        assert sent[-1]["mode"] == "off", "with the microphone left off there is still an orb to type at"
     finally:
         subprocess = real
 

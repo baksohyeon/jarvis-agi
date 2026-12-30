@@ -3,13 +3,17 @@
 
   test/statemachine_test.py [-v] [TEST...]      JARVIS_BIN=DIR tests another copy of bin/
 """
-import contextlib, hashlib, json, importlib.machinery, importlib.util, io, itertools, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
+import atexit, contextlib, hashlib, json, importlib.machinery, importlib.util, io, itertools, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
 sys.dont_write_bytecode = True
 BIN = os.environ.get("JARVIS_BIN") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin")
 sys.path.insert(0, BIN)
 import jarvis_approve as approve
 import jarvis_talk as talk
 import jarvis_world as world
+
+SANDBOX = tempfile.mkdtemp(dir="/tmp")
+atexit.register(shutil.rmtree, SANDBOX, True)
+talk.jarvis_gate.SOCKET = os.path.join(SANDBOX, "g")
 
 
 def load(name):
@@ -76,7 +80,7 @@ class Case(unittest.TestCase):
         t.knows_owner = True
         t.brain.drop = t.brain.dictate = t.brain.interrupt = lambda: None
         t.brain.early, t.brain.alive, t.brain.question, t.brain.open = lambda: "", lambda: True, lambda: None, lambda: None
-        t.events, t.beat = lambda engine: None, lambda: None
+        t.events, t.beat, t.gate.open = lambda engine: None, lambda: None, lambda: None
         return t
 
     def brain(self):
@@ -356,6 +360,14 @@ class Lifecycle(Case):
         t.event({"event": "ready"})
         self.assertEqual((t.mode, [e for e in self.engines if not e.ended]), ("", []), "the microphone is on after the user turned it off")
 
+    def test_turning_on_leaves_the_approval_socket_alone(self):
+        t, opened = self.talk(), threading.Event()
+        t.brain.open = opened.set
+        t.toggle()
+        self.assertTrue(opened.wait(5))
+        self.assertNotEqual(talk.jarvis_gate.SOCKET, os.path.expanduser("~/.local/share/jarvis-tts/gate.sock"))
+        self.assertFalse(os.path.exists(talk.jarvis_gate.SOCKET))
+
     def test_one_engine_after_a_crash_and_a_restart_by_hand(self):
         t, asleep, go = self.talk(), threading.Event(), threading.Event()
         talk.time = types.SimpleNamespace(time=time.time, strftime=time.strftime, sleep=lambda s: (asleep.set(), go.wait(5)) if s == 1 else None)
@@ -605,6 +617,186 @@ class SoundEngine(unittest.TestCase):
         self.assertEqual(self.turns([], 1.8), 2, "a draft that never comes does not hold the turn")
 
 
+class Microphone(Case):
+    """The microphone is a matter apart from being awake."""
+
+    def awake(self, mode="listening", input="voice"):
+        t, told, did = self.talk(), [], []
+        t.behind = lambda work: work()
+        t.captions = t.watch = lambda: None
+        t.order = lambda **what: told.append(what) or True
+        t.brain.drop, t.brain.dictate = lambda: did.append("drop"), lambda: did.append("dictate")
+        t.brain.take, t.brain.ask = lambda: None, lambda *a: did.append("ask %s" % a[0]) or True
+        t.input, t.mode, t.heard_at = input, mode, time.time()
+        del told[:]
+        return t, told, did
+
+    def mics(self, told):
+        return [o["mic"] for o in told if "mic" in o]
+
+    def test_mute_while_listening_leaves_him_awake(self):
+        for mode, pending, after in (("listening", False, "listening"), ("hearing", False, "listening"), ("hearing", True, "thinking"),
+                                     ("thinking", True, "thinking"), ("speaking", False, "speaking"), ("standby", False, "standby")):
+            with self.subTest(mode=mode, pending=pending):
+                t, told, did = self.awake(mode)
+                t.pending = pending
+                t.set_mic(muted=True)
+                t.dictate()
+                self.assertEqual((t.mode, self.mics(told), did), (after, ["closed"], ["drop"]))
+                self.assertFalse([o for o in told if "hush" in o], "what he is saying goes on")
+                t.event({"event": "speech", "over": False})
+                self.assertEqual(t.mode, after, "a turn that was on its way changes nothing")
+
+    def test_muted_he_still_takes_typing_and_speaks(self):
+        t, told, did = self.awake("standby")
+        t.set_mic(muted=True)
+        t.typed("내일 일정 알려줘")
+        t.reply("Nothing tomorrow, boss.")
+        self.assertIn("ask 내일 일정 알려줘", did)
+        self.assertIn({"say": "Nothing tomorrow, boss."}, told)
+        self.assertNotIn("dictate", did)
+
+    def test_the_key_talks_only_in_push_to_talk_and_unmuted(self):
+        for input, muted, told_mic in (("voice", False, []), ("ptt", True, []), ("ptt", False, ["held", "released"])):
+            t, told, _ = self.awake("standby", input)
+            t.mic_muted = muted
+            t.click("talk")
+            t.click("talk")
+            t.click("release")
+            self.assertEqual(self.mics(told), told_mic, (input, muted))
+            self.assertEqual(t.mode, "listening" if told_mic else "standby")
+
+    def test_release_during_recognition(self):
+        t, told, did = self.awake("standby", "ptt")
+        t.press()
+        t.event({"event": "speech", "over": False})
+        t.release()
+        self.assertEqual(t.mode, "hearing", "the words are still being read")
+        t.event({"event": "heard", "text": "오늘 일정 뭐야", "cut": ""})
+        self.assertEqual((t.mode, t.pending, "ask 오늘 일정 뭐야" in did), ("thinking", True, True))
+        self.assertNotIn("dictate", did, "dictation would record with the key up")
+
+    def test_a_tap_with_nothing_in_it_is_forgotten(self):
+        t, _, did = self.awake("standby", "ptt")
+        t.press()
+        t.event({"event": "speech", "over": False})
+        t.release()
+        t.event({"event": "nothing"})
+        self.assertEqual((t.mode, did), ("listening", []))
+
+    def test_mute_or_sleep_lets_go_of_the_key(self):
+        for end in (lambda t: t.set_mic(muted=True), lambda t: t.stop(), lambda t: t.set_mic(input="voice")):
+            t, _, _ = self.awake("listening", "ptt")
+            t.press()
+            end(t)
+            self.assertFalse(t.held)
+
+    def test_the_engine_starts_with_the_microphone_as_it_was_left(self):
+        started = []
+        talk.subprocess.Popen = lambda *a, **k: started.append(k["env"]["JARVIS_MICROPHONE"]) or Engine()
+        for input, muted in (("voice", False), ("ptt", False), ("ptt", True)):
+            t = self.talk()
+            t.input, t.mic_muted = input, muted
+            t.start_engine(t.run)
+        self.assertEqual(started, ["open", "released", "closed"])
+
+    def test_settings_outlive_a_restart_and_never_put_him_to_sleep(self):
+        jarvis = load("jarvis")
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "mic.json")
+            def fresh():
+                t = self.talk()
+                t.start = lambda run: None
+                jarvis.wake(t, path)
+                return t
+            t = fresh()
+            self.assertEqual((t.mode, t.input, t.mic_muted), ("waking", "voice", False))
+            jarvis.mic(t, "ptt", path)
+            jarvis.mic(t, "mute", path)
+            t = fresh()
+            self.assertEqual((t.mode, t.input, t.mic_muted), ("waking", "ptt", True))
+            os.remove(path)
+            open(os.path.join(folder, "mic-off"), "w").close()
+            self.assertEqual((fresh().mic_muted, fresh().mode), (True, "waking"), "the old marker now means muted")
+
+    def test_the_microphone_button_wakes_him(self):
+        jarvis = load("jarvis")
+        with tempfile.TemporaryDirectory() as folder:
+            t = self.talk()
+            t.start, t.mic_muted = lambda run: None, True
+            jarvis.mic(t, "mute", os.path.join(folder, "mic.json"))
+            self.assertEqual((t.mode, t.mic_muted), ("waking", False))
+
+
+class EngineMicrophone(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.converse = load("converse")
+
+    def run_frames(self, script, device_off=False, saying=()):
+        """script: what the microphone is set to before each frame is read."""
+        converse, np = self.converse, self.converse.np
+        events, left = [], list(script)
+        c = converse.Conversation("/nonexistent")
+        c.device_off = device_off
+        c.todo.extend(saying)
+        c.order = lambda line: None
+        loud = np.full(converse.FRAME, 9000, np.int16).tobytes()
+
+        def read(n):
+            if not left:
+                return b""
+            c.mic = left.pop(0)
+            return loud
+        with unittest.mock.patch.multiple(converse, emit=lambda event, **more: events.append(event), Detector=lambda: lambda frame: 0.0,
+                                          Owner=lambda: types.SimpleNamespace(is_speaking=lambda sound: True)):
+            swap = c.frames(types.SimpleNamespace(read=read))
+        turns = []
+        while not c.sounds.empty():
+            turns.append(c.sounds.get())
+        return [e for e in events if e != "level"], turns, swap, c
+
+    def test_letting_go_of_the_key_sends_what_was_said(self):
+        events, turns, _, c = self.run_frames(["held"] * 20 + ["released"] * 5)
+        self.assertEqual(events, ["speech"])
+        self.assertEqual([(len(t[0]) // self.converse.FRAME, t[2]) for t in turns], [(20, True)], "nothing after the release is taken")
+        self.assertFalse(c.hold and not turns)
+
+    def test_a_tap_sends_nothing(self):
+        events, turns, _, c = self.run_frames(["held"] * 3 + ["released"] * 3)
+        self.assertEqual((events, turns, c.hold), (["speech", "nothing"], [], False))
+
+    def test_muting_throws_the_unfinished_turn_away(self):
+        events, turns, swap, c = self.run_frames(["held"] * 20 + ["closed"] * 5)
+        self.assertEqual((events, turns, c.hold, swap), (["speech", "nothing"], [], False, True))
+
+    def test_the_device_is_opened_and_closed_between_sentences_only(self):
+        self.assertTrue(self.run_frames(["closed"])[2])
+        self.assertTrue(self.run_frames(["open"], device_off=True)[2])
+        self.assertFalse(self.run_frames(["closed"] * 3, device_off=True)[2])
+        self.assertFalse(self.run_frames(["released"] * 3)[2])
+        self.assertFalse(self.run_frames(["closed"] * 3, saying=["Still talking."])[2])
+
+    def test_without_a_usable_microphone_he_can_still_speak(self):
+        converse, launched, events = self.converse, [], []
+
+        class Enough(Exception):
+            pass
+
+        def duplex(*a, **k):
+            launched.append(k["env"].get("JARVIS_NOMIC", ""))
+            if launched[-1]:
+                raise Enough
+            return types.SimpleNamespace(stdin=io.BytesIO(), stdout=None, stderr=(), wait=lambda: 1, terminate=lambda: None)
+        c = converse.Conversation("/nonexistent")
+        c.frames = lambda stream: None
+        with unittest.mock.patch.object(converse.subprocess, "Popen", duplex), unittest.mock.patch.object(converse.time, "sleep", lambda s: None), \
+                unittest.mock.patch.object(converse, "emit", lambda event, **more: events.append(event)):
+            self.assertRaises(Enough, c.hear)
+        self.assertEqual(launched, [""] * converse.GIVE_UP_AFTER + ["1"])
+        self.assertEqual((events, c.deserted), (["error", "deaf"], False))
+
+
 class Silence(Case):
     """The owner can always see why no answer comes."""
 
@@ -741,6 +933,189 @@ class Types(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
+class Silent(Case):
+    """Failures that used to end a thread or a feature without a word."""
+
+    def told(self):
+        t, alarms = self.talk(), []
+        t.alarm = alarms.append
+        return t, alarms
+
+    def test_one_bad_entry_does_not_stop_the_answers(self):
+        t, alarms = self.told()
+        said = []
+
+        def reply(text):
+            if text == "end":
+                t.brain.block = None
+            said.append(text)
+        t.brain.on_reply, t.brain.block = reply, "brain"
+        wrote = lambda text: json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+        with tempfile.NamedTemporaryFile("wb", suffix=".jsonl") as f:
+            f.write(b'[1]\n\xff\xfe\n' + (wrote("end") + "\n").encode())
+            f.flush()
+            talk.Brain.follow(t.brain, f.name, "brain")
+        self.assertEqual(said, ["end"])
+        self.assertTrue(alarms)
+
+    def test_a_surprising_event_does_not_deafen_him(self):
+        t, alarms = self.told()
+        engine = Engine()
+        engine.stdout = ['{"no": "event"}\n', '{"event": "ready"}\n']
+        t.engine, t._mode, heard = engine, "waking", []
+        t.engine_died = lambda: heard.append(t.mode)
+        talk.Talk.events(t, engine)
+        self.assertEqual(heard, ["standby"])
+        self.assertTrue(alarms)
+
+    def test_work_in_the_background_that_breaks_is_told(self):
+        t, alarms = self.told()
+        t.behind(lambda: {}["gone"])
+        for _ in range(100):
+            if alarms:
+                break
+            time.sleep(.01)
+        self.assertIn("gone", "".join(alarms))
+
+    def test_an_engine_that_cannot_come_back_is_off_and_told(self):
+        t, alarms = self.told()
+        self.clock()
+        t._mode, t.engine = "standby", Engine()
+
+        def gone(run):
+            raise FileNotFoundError("converse")
+        t.start_engine = gone
+        t.engine_died()
+        self.assertEqual(t.mode, "")
+        self.assertIn("converse", "".join(alarms))
+
+    def test_an_answer_that_never_came_is_told(self):
+        t, alarms = self.told()
+        t.brain.working = lambda: False
+        t._mode, t.pending, t.heard_at = "thinking", True, time.time() - talk.FOLLOW_SECONDS - 1
+        t.tick()
+        self.assertEqual((t.mode, len(alarms)), ("standby", 1))
+
+    def test_one_failed_button_leaves_the_others_working(self):
+        pressed, failed = [], []
+
+        def click(what):
+            if what == "home":
+                raise subprocess.TimeoutExpired("lab", 20)
+            pressed.append(what)
+        talk.Light(click, failed.append).clicks(types.SimpleNamespace(stdout=["home\n", "mute\n"]))
+        self.assertEqual((pressed, len(failed)), (["mute", "release"], 1))
+
+    def test_a_hologram_that_cannot_start_is_told_once(self):
+        def gone(*a, **k):
+            raise FileNotFoundError("hologram")
+        talk.subprocess.Popen = gone
+        failed = []
+        light = talk.Light(on_fail=failed.append)
+        light.on_fail = lambda text: failed.append(text) or show(light, text=text)
+        show = next(value for module, name, value in self.saved if name == "show")
+        show(light, mode="standby")
+        show(light, level=1)
+        self.assertEqual(len(failed), 1)
+
+    def test_the_first_show_of_the_microphone_does_not_crash(self):
+        sent = []
+        pipe = types.SimpleNamespace(write=sent.append)
+        talk.subprocess.Popen = lambda *a, **k: types.SimpleNamespace(stdin=pipe, stdout=[], poll=lambda: None)
+        show = next(value for module, name, value in self.saved if name == "show")
+        light = talk.Light()
+        light.stays = True
+        show(light, mic={"input": "voice", "muted": False})
+        show(light, mic={"input": "ptt", "muted": False})
+        self.assertEqual(json.loads(sent[-1])["mic"]["input"], "ptt")
+
+    def test_a_backup_that_fails_does_not_keep_the_brain_shut(self):
+        b = self.brain()
+
+        def full():
+            raise OSError("disk full")
+        b.keep_notes = full
+        with unittest.mock.patch.object(talk.Brain, "notes_ready", lambda self: None):
+            b.open()
+        self.assertEqual(b.block, "brain")
+        self.assertIn("disk full", "".join(self.notes))
+
+    def monitor(self):
+        jarvis = load("jarvis")
+        m = jarvis.Monitor.__new__(jarvis.Monitor)
+        m.warned, m.log, m.agents, self.alarms = {}, [], {}, []
+        m.note = self.notes.append
+        m.talk = types.SimpleNamespace(light=types.SimpleNamespace(show=lambda **what: self.alarms.append(what.get("text"))))
+        return jarvis, m
+
+    def test_a_hung_ioreg_does_not_end_the_watch_over_agents(self):
+        jarvis, m = self.monitor()
+
+        def hung():
+            raise subprocess.TimeoutExpired("ioreg", 8)
+        with unittest.mock.patch.object(jarvis.jarvis_talk, "seconds_away", hung), unittest.mock.patch.object(jarvis.time, "sleep", lambda s: None):
+            m.pause()
+
+    def test_one_failing_check_does_not_skip_the_rest_and_is_told_once(self):
+        jarvis, m = self.monitor()
+        ran = []
+        m.talk.brain, m.talk.mode = types.SimpleNamespace(block=None), ""
+
+        def broken(*a):
+            raise KeyError("x")
+        m.screen, m.announce, m.say, m.pause = False, broken, lambda lines: None, lambda: None
+        m.desktop, m.desk = types.SimpleNamespace(update=broken), types.SimpleNamespace(look=lambda found: ran.append("desk"))
+        m.meetings, m.think, m.memory = types.SimpleNamespace(due=lambda *a: []), broken, types.SimpleNamespace(tick=lambda *a: ran.append("memory"))
+        with unittest.mock.patch.object(jarvis.jarvis_world, "orca", dict), unittest.mock.patch.object(jarvis, "agents", dict), \
+                unittest.mock.patch.object(jarvis.jarvis_world, "tell_brain", lambda new: None), unittest.mock.patch.object(jarvis.jarvis_world, "blind", lambda: False):
+            m.look(False)
+            m.look(False)
+        self.assertEqual(ran, ["desk", "memory"] * 2)
+        self.assertEqual(len(self.notes), 3)
+
+    def test_a_thread_that_dies_is_told(self):
+        jarvis, m = self.monitor()
+        before = threading.excepthook
+        try:
+            threading.excepthook = lambda fault: None
+            jarvis.tell_of_dead_threads(m)
+            thread = threading.Thread(target=lambda: {}["gone"])
+            thread.start()
+            thread.join()
+        finally:
+            threading.excepthook = before
+        self.assertIn("KeyError", "".join(self.notes))
+
+    def test_orca_gone_quiet_is_not_an_empty_desk(self):
+        with unittest.mock.patch.object(world, "last_good", [{}, 0]):
+            self.assertFalse(world.blind(), "a Mac without Orca is not a failure")
+            world.last_good[1] = time.time() - world.KEEP_SECONDS - 1
+            self.assertTrue(world.blind())
+
+    def test_a_memory_that_cannot_be_written_says_so(self):
+        import jarvis_memory as memory
+        with tempfile.TemporaryDirectory() as folder:
+            paths = {name: os.path.join(folder, name) for name in ("LOG", "STATE", "MEMORY")}
+            os.mkdir(paths["MEMORY"])
+            with open(paths["LOG"], "w") as f:
+                f.write("12-29 09:00:00 x\n")
+            with unittest.mock.patch.multiple(memory, **paths), self.assertRaises(OSError):
+                memory.Memory().consolidate(time.time())
+    def test_a_voice_that_cannot_start_is_told(self):
+        converse, told = load("converse"), []
+
+        def gone(*a, **k):
+            raise FileNotFoundError("voice/bin/python")
+        voice = converse.Voice.__new__(converse.Voice)
+        voice.folder = ""
+        with tempfile.TemporaryDirectory() as home:
+            os.mkdir(os.path.join(home, "voice"))
+            with unittest.mock.patch.object(converse, "HOME", home), unittest.mock.patch.object(converse, "emit", lambda event, **more: told.append(event)), \
+                    unittest.mock.patch.object(converse.subprocess, "Popen", gone), contextlib.redirect_stderr(io.StringIO()):
+                voice.run()
+        self.assertEqual(told, ["error"])
+
+
 class Document(unittest.TestCase):
     FILES = ("jarvis", "jarvis_talk.py", "jarvis_approve.py", "jarvis_gate.py", "jarvis_world.py", "jarvis_acp.py", "jarvis_crew.py", "jarvis_rex.py", "jarvis_orca.py", "jarvis_quick.py", "jarvis_desk.py", "converse", "voice")
 
@@ -755,6 +1130,16 @@ class Document(unittest.TestCase):
 
 
 class Restart(unittest.TestCase):
+    def test_the_hologram_starts_with_the_microphone_it_was_just_told_about(self):
+        light, sent = talk.Light(), []
+        pipe = unittest.mock.Mock(**{"write.side_effect": lambda line: sent.append(json.loads(line))})
+        light.stays, muted = True, {"input": "voice", "muted": True}
+        with unittest.mock.patch.object(talk.subprocess, "Popen", return_value=unittest.mock.Mock(stdin=pipe, stdout=[], **{"poll.return_value": 1})):
+            light.show(mic={"input": "voice", "muted": False})
+            light.show(mic=muted)
+            light.show(mode="standby")
+        self.assertEqual([line["mic"] for line in sent], [{"input": "voice", "muted": False}, muted, muted])
+
     def test_the_hologram_hears_of_the_agents_once_and_again_after_a_restart(self):
         light, sent = talk.Light(), []
         pipe = unittest.mock.Mock(**{"write.side_effect": lambda line: sent.append(json.loads(line))})

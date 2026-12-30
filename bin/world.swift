@@ -100,6 +100,7 @@ final class World {
         }
         root.addChildNode(globe)
         now.geometry!.materials = [light(.white, 0.8)]; root.addChildNode(now); root.addChildNode(star.root)
+        star.root.simdPosition -= center
         for (t, size, w) in [(clock, 64.0, NSFont.Weight.ultraLight), (day, 17.0, .light)] { t.font = NSFont.systemFont(ofSize: size, weight: w); t.fontSize = size; t.contentsScale = 2; t.foregroundColor = NSColor(white: 1, alpha: 0.92).cgColor; face.addSublayer(t) }
     }
     func aim(_ t: Float) {
@@ -152,6 +153,7 @@ final class World {
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         star.step(dt, t)
+        star.root.opacity = CGFloat(shown)
         let stamp = Date()
         if stamp.timeIntervalSince(clockAt) > 1 {
             clockAt = stamp

@@ -20,6 +20,11 @@ def orca():
     return last_good[0] if time.time() - last_good[1] < KEEP_SECONDS else {}
 
 
+def blind():
+    """Orca answered before and has not for a while, so agents are gone from the list, not finished."""
+    return bool(last_good[1]) and time.time() - last_good[1] >= KEEP_SECONDS
+
+
 def doing(agent, resident, now):
     state = agent.get("state") or ""
     if any(x in state for x in STUCK):

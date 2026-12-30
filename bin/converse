@@ -18,6 +18,7 @@ START, START_BARGE = 4, 7
 SURE, SURE_BARGE = .5, .7
 DRAFT_FRAMES, END_FRAMES = 9, 20
 MUTED_FRAMES = 150
+TAP_FRAMES, RETRY_SECONDS = 9, 30
 QUICK_FRAMES, LONG_FRAMES = 12, 44
 UNFINISHED = re.compile(r"(을|를|는데|은데|인데|하고|이랑|에서|에게|한테|부터|까지|처럼|보다|으로|면서|지만|니까|때문에|라던가|라든가|려고|거나|다가|는|은|의|랑|고|서|면|음|어+|그|저|좀|너무|그냥|이제|근데|그런|그래서|그러면|내가|네가|너가|아니라|and|but|the|a|to|of|for|with|so|um|uh)[,.…\s]*$", re.I)
 FINISHED = re.compile(r"(줘|줘요|주세요|해라|하자|가자|할까|될까|을까|까요|있어|없어|했어|됐어|이야|거야|뭐야|어때|습니다|니다|세요|네요|아요|어요|해요|돼|보내|please|thanks|now)[.!?\s]*$|\?\s*$", re.I)
@@ -218,6 +219,8 @@ class Voice:
                                           stdout=subprocess.PIPE, stderr=sys.stderr, text=True, bufsize=1)
             except OSError as e:
                 print("voice:", e, file=sys.stderr, flush=True)
+                if os.path.isdir(HOME + "/voice"):
+                    emit("error", text="자비스 목소리를 켜지 못해 기본 목소리로 말합니다: %s" % e)
                 return
             for line in worker.stdout:
                 said = json.loads(line)
@@ -227,6 +230,8 @@ class Voice:
                     self.jobs[said["id"]].put(said.get("path"))
             self.worker = None
             self.forget()
+        if os.path.isdir(HOME + "/voice"):
+            emit("error", text="자비스 목소리가 세 번 죽어 기본 목소리로 말합니다. ~/Library/Logs/jarvis.log 를 확인해 주세요")
 
     def want(self, text):
         if not self.worker:
@@ -340,6 +345,8 @@ class Conversation:
         self.trouble, self.deserted, self.deaf = "", False, False
         self.sounds, self.audio = queue.Queue(), None
         self.shape, self.began = [], 0
+        self.mic = os.environ.get("JARVIS_MICROPHONE", "open")    # open, held, released or closed
+        self.device_off, self.lost = False, 0
         self.soft = os.path.join(folder, "cue.wav")
         self.guess = (0, "")
 
@@ -552,24 +559,36 @@ class Conversation:
         failures, plain = 0, {}
         while True:
             began = time.time()
+            self.device_off = self.mic == "closed" or bool(self.lost)
             audio = subprocess.Popen([HOME + "/duplex", os.environ.get("JARVIS_MIC", "default")],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     env=dict(os.environ, **plain))
+                                     env=dict(os.environ, **plain, **({"JARVIS_NOMIC": "1"} if self.device_off else {})))
             threading.Thread(target=self.device_events, args=(audio,), daemon=True).start()
             with self.changed:
                 self.audio = audio
                 self.changed.notify_all()
-            self.frames(audio.stdout)
+            swap = self.frames(audio.stdout)
+            if swap:
+                audio.terminate()
             with self.changed:
                 self.audio, cut_short = None, self.hold
                 self.hold = False
                 self.finished.set()
             if cut_short:
                 emit("ignored", text="")
-            plain = {"JARVIS_AEC": "0", "JARVIS_DEAF": "1"} if audio.wait() == 4 else {} if audio.returncode == 3 else plain
+            code = audio.wait()
+            if swap:
+                continue
+            plain = {"JARVIS_AEC": "0", "JARVIS_DEAF": "1"} if code == 4 else {} if code == 3 else plain
             failures = 0 if time.time() - began > 10 else failures + 1
-            if failures == GIVE_UP_AFTER:
-                emit("error", text="쓸 수 있는 마이크가 없어 기다립니다. 덮개를 열거나 마이크를 연결하면 다시 듣습니다")
+            # Without a microphone he can still speak: play on alone, and look for one again later.
+            if failures >= GIVE_UP_AFTER and not self.device_off:
+                if not self.deaf:
+                    emit("error", text="쓸 수 있는 마이크가 없어 기다립니다. 덮개를 열거나 마이크를 연결하면 다시 듣습니다")
+                    self.deaf = True
+                    emit("deaf", on=True)
+                self.lost = time.time()
+                continue
             self.deserted = failures >= GIVE_UP_AFTER
             if self.deserted:
                 self.resume(drop=True)
@@ -578,19 +597,64 @@ class Conversation:
     def frames(self, stream):
         turns, sure, speaking, seen, silent, drafted = Turns(), Detector(), "", 0, 0, False
         owner, doubted, ended, drafts, early = Owner(), 0, None, 0, 0
+        held = False
+
+        def finish():
+            nonlocal drafts, drafted, speaking, held
+            sound, pieces, no, turns.kept = np.concatenate(turns.kept), turns.pieces, turns.no, None
+            drafts, drafted, held = drafts + 1, False, False
+            self.words = ""
+            self.sounds.put((sound, speaking, True, pieces, no, drafts))
+
+        def drop():
+            self.resume(drop=False)
+            emit("nothing")
+
         while True:
             raw = stream.read(FRAME * 2)
             if len(raw) < FRAME * 2:
                 return
             frame = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
             seen, silent = seen + 1, 0 if np.abs(frame).max() > 1e-4 else silent + 1
-            if (silent == 0) if self.deaf else (silent == MUTED_FRAMES):
+            mic = self.mic
+            if (mic == "closed") != self.device_off and not self.lost or self.lost and time.time() - self.lost > RETRY_SECONDS:
+                with self.changed:    # open or close the device, but never in the middle of a sentence
+                    if not self.now and not self.todo and turns.kept is None:
+                        self.lost, self.audio = 0, None
+                        self.deaf = self.deaf and mic != "closed"
+                        return True
+            if not self.device_off and ((silent == 0) if self.deaf else (silent == MUTED_FRAMES)):
                 self.deaf = not self.deaf
                 emit("deaf", on=self.deaf)
             if seen % 2 == 0:
                 at = int((time.time() - self.began) * 16000 / FRAME)
                 own = self.shape[at] if self.now and not self.hold and at < len(self.shape) else 0
-                emit("level", v=round(min(1, max(own * 4, float(np.sqrt(np.mean(frame ** 2))) * 9)), 2))
+                theirs = float(np.sqrt(np.mean(frame ** 2))) * 9 if mic in ("open", "held") else 0
+                emit("level", v=round(min(1, max(own * 4, theirs)), 2))
+            if mic in ("closed", "released"):
+                if turns.kept is not None:
+                    if mic == "closed" or len(turns.kept) < TAP_FRAMES:
+                        turns.kept, drafted, held, self.words = None, False, False, ""
+                        drop()
+                    else:
+                        finish()
+                turns.before.clear()
+                turns.run, doubted, early = 0, 0, 0
+                continue
+            if mic == "held":
+                if turns.kept is None:
+                    speaking = " ".join([self.now] + list(self.todo)) if self.now else ""
+                    turns.kept, turns.pieces, turns.no, turns.silent = [], (), {}, 0
+                    held, drafted, doubted, early, self.words = True, False, 0, 0, ""
+                    self.pause()
+                    emit("speech", over=bool(speaking))
+                turns.kept.append(frame)
+                if len(turns.kept) >= MAX_FRAMES:
+                    self.mic = "released"
+                    finish()
+                continue
+            if held:    # switched to voice activity while the key was down
+                finish()
             if doubted and turns.kept and len(turns.kept) >= PRE_ROLL + OWNER_CHECK_FRAMES * (OWNER_CHECKS - doubted + 1):
                 doubted -= 1
                 if owner.is_speaking(turns.so_far()):
@@ -628,6 +692,8 @@ class Conversation:
                 self.say(order["say"])
             if "cue" in order:
                 self.cue()
+            if "mic" in order:
+                self.mic = order["mic"]
             if "resting" in order:
                 self.resting = order["resting"]
             if "words" in order:

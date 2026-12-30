@@ -53,6 +53,9 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - With Claude Code, a separate account for Jarvis: sign in once with `CLAUDE_CONFIG_DIR=~/.local/share/jarvis-tts/claude claude` in this folder, and trust the folder.
 - Other looks, and how to design a new one with several agents: `looks/README.md`
 - Another hologram: move the shader and shapes of a file in `looks/` into `bin/hologram.swift`, then run `bin/setup`. Do not run a file in `looks/` in its place, because clicking to approve does not work there.
+- Microphone: mute with the bar under the hologram or Ctrl+Option+M. Hold to talk: right-click the hologram, choose 눌러서 말하기, then hold Ctrl+Option+T.
+- Off until the user asks: speaking up about something worth saying (`python3 bin/jarvis_thought.py on`), and a short summary of past conversations for the brain (`python3 bin/jarvis_memory.py on`, Claude Code only). Run these while Jarvis is off.
+- How readily it speaks up about waiting agents: `python3 bin/jarvis_interrupt.py eager`, `normal` or `quiet`.
 - Calendar and mail: with Claude Code, the user connects them there with `/mcp`. The agents from `brains.json` have none yet; see "Brain".
 - Rex and Orca are optional. With them, Jarvis shows approval requests from other coding agents. A brain from `brains.json` can also list the agents there, start a new one, hand a task to one whose input is ready, and read its recent output. Tried in Rex with Codex, Claude Code, Grok, Cursor, Muse, Antigravity and OpenClaude; in Orca, with fewer agents.
 

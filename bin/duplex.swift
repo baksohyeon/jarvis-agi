@@ -38,16 +38,17 @@ func lidClosed() -> Bool {
     defer { IOObjectRelease(root) }
     return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, nil, 0)?.takeRetainedValue() as? Bool ?? false
 }
+// Playback only: the input device is never touched, and silence stands in for it.
+let closed = ProcessInfo.processInfo.environment["JARVIS_NOMIC"] == "1"
 var wanted = CommandLine.arguments.dropFirst().first ?? "default"
 let skipUSB = ProcessInfo.processInfo.environment["JARVIS_SKIP_USB"] == "1"
-if wanted == "default", !skipUSB, var desk = inputs().first(where: { kind($0) == kAudioDeviceTransportTypeUSB }) {
+if !closed, wanted == "default", !skipUSB, var desk = inputs().first(where: { kind($0) == kAudioDeviceTransportTypeUSB }) {
     var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
         mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     AudioObjectSetPropertyData(system, &address, 0, nil, UInt32(MemoryLayout<AudioDeviceID>.size), &desk)
-    wanted = deviceName(desk)
 }
 let usual: AudioDeviceID = get(system, kAudioHardwarePropertyDefaultInputDevice, 0) ?? 0
-if wanted == "default", (kind(usual) == kAudioDeviceTransportTypeBuiltIn && lidClosed()) || (skipUSB && kind(usual) == kAudioDeviceTransportTypeUSB) {
+if !closed, wanted == "default", (kind(usual) == kAudioDeviceTransportTypeBuiltIn && lidClosed()) || (skipUSB && kind(usual) == kAudioDeviceTransportTypeUSB) {
     let others = inputs().filter { (kind($0) != kAudioDeviceTransportTypeBuiltIn || !lidClosed()) && !(skipUSB && kind($0) == kAudioDeviceTransportTypeUSB) && kind($0) != kAudioDeviceTransportTypeVirtual }
     guard let best = others.first(where: { kind($0) == kAudioDeviceTransportTypeBluetooth }) ?? others.first
     else { fail("맥북 덮개가 닫혀 있고 다른 마이크가 없습니다") }
@@ -58,7 +59,7 @@ let transport: UInt32 = get(output, kAudioDevicePropertyTransportType, 0) ?? 0
 let source: UInt32 = get(output, kAudioDevicePropertyDataSource, 0, kAudioObjectPropertyScopeOutput) ?? 0
 let bluetooth = transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
 let headphones = bluetooth || source == 0x6864706e
-let cancelEcho = ProcessInfo.processInfo.environment["JARVIS_AEC"].map { $0 == "1" } ?? !headphones
+let cancelEcho = !closed && ProcessInfo.processInfo.environment["JARVIS_AEC"].map { $0 == "1" } ?? !headphones
 
 let deaf = ProcessInfo.processInfo.environment["JARVIS_DEAF"] == "1"
 final class Playing {
@@ -74,15 +75,15 @@ func withoutCanceller(_ why: String) -> Never {
     exit(4)
 }
 let engine = AVAudioEngine()
-let speaker = cancelEcho ? engine : AVAudioEngine()
+let speaker = cancelEcho || closed ? engine : AVAudioEngine()
 let player = AVAudioPlayerNode()
-let mic = engine.inputNode
+let mic: AVAudioInputNode! = closed ? nil : engine.inputNode
 do {
     if cancelEcho {
         try mic.setVoiceProcessingEnabled(true)
         mic.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
     }
-    if wanted != "default" {
+    if !closed, wanted != "default" {
         guard var id = inputs().first(where: { deviceName($0) == wanted }) else { fail("no microphone named \(wanted)") }
         let status = AudioUnitSetProperty(mic.audioUnit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
                                           cancelEcho ? 1 : 0, &id, UInt32(MemoryLayout<AudioDeviceID>.size))
@@ -100,7 +101,7 @@ if cancelEcho {
 
 let wire = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
 var converter: AVAudioConverter?
-mic.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
+mic?.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in
     let one = AVAudioFormat(standardFormatWithSampleRate: buffer.format.sampleRate, channels: 1)!
     guard let from = buffer.floatChannelData,
           let mono = AVAudioPCMBuffer(pcmFormat: one, frameCapacity: buffer.frameLength) else { return }
@@ -126,12 +127,18 @@ func start() {
     } catch { cancelEcho ? withoutCanceller("\(error)") : fail("audio did not start: \(error)") }
 }
 start()
+let silence = DispatchSource.makeTimerSource(queue: .global())
+if closed {
+    silence.schedule(deadline: .now(), repeating: .milliseconds(32))
+    silence.setEventHandler { FileHandle.standardOutput.write(Data(count: 1024)) }
+    silence.resume()
+}
 for e in [engine, speaker] {
     NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: nil) { _ in
         if !engine.isRunning || !speaker.isRunning { log("changed"); exit(3) }
     }
 }
-log("ready mic=\(wanted == "default" ? deviceName(usual) : wanted) echo=\(cancelEcho) deaf=\(deaf) out=\(deviceName(output)) rate=\(mic.outputFormat(forBus: 0).sampleRate)")
+log("ready mic=\(closed ? "off" : wanted == "default" ? deviceName(usual) : wanted) echo=\(cancelEcho) deaf=\(deaf) out=\(deviceName(output)) rate=\(mic?.outputFormat(forBus: 0).sampleRate ?? 0)")
 
 DispatchQueue.global().async {
     var turn = 0
@@ -155,6 +162,13 @@ DispatchQueue.global().async {
                 buffer = AVAudioPCMBuffer(pcmFormat: voice, frameCapacity: AVAudioFrameCount(Double(raw.frameLength) * voice.sampleRate / raw.format.sampleRate) + 64)!
                 var given = false
                 c.convert(to: buffer, error: nil) { _, s in s.pointee = given ? .endOfStream : .haveData; given = true; return raw }
+            }
+            // Speech sits well under mastered music: lift it 8 dB, bending only the peaks so none clip.
+            if let data = buffer.floatChannelData {
+                for i in 0..<Int(buffer.frameLength) {
+                    let x = data[0][i] * 2.5, over = abs(x) - 0.8
+                    if over > 0 { data[0][i] = (x < 0 ? -1 : 1) * (0.8 + 0.19 * tanh(over / 0.19)) } else { data[0][i] = x }
+                }
             }
             playing.begin()
             player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in playing.end() }

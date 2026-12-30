@@ -5,12 +5,15 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 import jarvis_approve, jarvis_gate
 import jarvis_talk
 import jarvis_world
+import jarvis_interrupt, jarvis_memory, jarvis_thought
+from jarvis_interrupt import Ledger, Manners, PATIENCE as PATIENCE_SECONDS, spoken
 
 SPEAK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "speak")
 POLL_SECONDS, CALM_SECONDS, AWAY_POLL_SECONDS = 3, 8, 30
+WARN_SECONDS = 600
 CONVERSATION = os.path.expanduser("~/.local/share/jarvis-tts/conversation.log")
+MIC = os.path.expanduser("~/.local/share/jarvis-tts/mic.json")
 LOCK = os.path.expanduser("~/.local/share/jarvis-tts/jarvis.lock")
-PATIENCE_SECONDS = 12
 CYAN, GOLD, RED, DIM, BOLD, OFF = ("\033[38;5;%dm" % 51, "\033[38;5;%dm" % 220, "\033[38;5;%dm" % 203,
                                    "\033[38;5;%dm" % 240, "\033[1m", "\033[0m")
 LABEL = {"blocked": (RED, "호출 중"), "working": (CYAN, "작업 중"), "done": (GOLD, "완료"),
@@ -48,36 +51,6 @@ def agents():
                     name = s["label"] if tab.startswith("Window ") else tab
                     found[b["block_id"]] = (name, r.get("state") or "idle", r.get("msg") or "")
     return found
-
-
-def spoken(name):
-    words = " ".join(re.findall(r"[A-Za-z0-9]+", name))
-    return words or "one of your sessions"
-
-
-class Manners:
-    def __init__(self):
-        self.since, self.told, self.before = {}, set(), {}
-
-    def news(self, agents, now, busy):
-        captions, aloud = [], []
-        for gone in set(self.since) - set(agents):
-            del self.since[gone]
-            self.told.discard(gone)
-        for block, (name, state, _) in agents.items():
-            if state == "done" and self.before.get(block) == "working":
-                captions.append("%s is done." % spoken(name))
-            if state not in ("blocked", "error"):
-                self.since.pop(block, None)
-                self.told.discard(block)
-                continue
-            since = self.since.setdefault(block, now)
-            if block in self.told or busy or now - since < PATIENCE_SECONDS:
-                continue
-            self.told.add(block)
-            aloud.append(("Boss, %s is waiting for you." if state == "blocked" else "Boss, there is a problem in %s.") % spoken(name))
-        self.before = {block: a[1] for block, a in agents.items()}
-        return list(dict.fromkeys(captions)), list(dict.fromkeys(aloud))
 
 
 def wrap(text, size):
@@ -138,6 +111,59 @@ def bar(fraction, size=22):
     return "━" * n + DIM + "━" * (size - n) + OFF
 
 
+def mic(talk, what="mute", path=None):
+    """The owner's microphone settings, kept over restarts. What is "mute", "voice" or "ptt"."""
+    if what != "mute":
+        talk.set_mic(input=what)
+    elif not talk.mode:    # asleep: the microphone button also wakes him
+        talk.set_mic(muted=False)
+        talk.toggle()
+    else:
+        talk.set_mic(muted=not talk.mic_muted)
+    with open(path or MIC, "w", encoding="utf-8") as f:
+        json.dump({"input": talk.input, "muted": talk.mic_muted}, f)
+
+
+def wake(talk, path=None):
+    path = path or MIC
+    try:
+        with open(path, encoding="utf-8") as f:
+            kept = json.load(f)
+        talk.input, talk.mic_muted = "ptt" if kept["input"] == "ptt" else "voice", bool(kept["muted"])
+    except (OSError, ValueError, KeyError, TypeError):
+        # Before this file there was only a marker for "microphone off".
+        talk.mic_muted = os.path.exists(os.path.join(os.path.dirname(path), "mic-off"))
+    talk.show_mic()
+    talk.toggle()
+
+
+def chat_card(path=None, turns=24):
+    """지난 대화를 말풍선용 줄로: @d 날짜, @me 주인, @j 자비스(영어<탭>한국어), @n 알림."""
+    try:
+        with open(path or CONVERSATION, encoding="utf-8", errors="replace") as f:
+            rows = f.read().splitlines()[-turns * 3:]
+    except OSError:
+        rows = []
+    said, subtitle = [], False
+    for row in rows:
+        found = re.match(r"(?:\d{4}-)?(\d\d)-(\d\d) (\d\d:\d\d):\d\d (.+)", row)
+        if not found:
+            continue
+        month, day, clock, text = found.groups()
+        if subtitle and not text.startswith(("JARVIS: ", "나: ")) and re.search("[가-힣]", text):
+            said[-1][3], subtitle = said[-1][3] + "\t" + text, False
+            continue
+        subtitle = text.startswith("JARVIS: ")
+        who = "j" if subtitle else "me" if text.startswith("나: ") else "n"
+        said.append(["%d월 %d일" % (int(month), int(day)), clock, who, text if who == "n" else text.split(": ", 1)[1].removeprefix("(typed) ")])
+    lines, last = ["## 지난 대화"], None
+    for date, clock, who, text in said[-turns:]:
+        if date != last:
+            lines.append("@d|%s|%s" % (clock, date))
+            last = date
+        lines.append("@%s|%s|%s" % (who, clock, text))
+    return "\n".join(lines)
+
 class Monitor(threading.Thread):
     daemon = True
 
@@ -145,21 +171,53 @@ class Monitor(threading.Thread):
         super().__init__()
         self.agents, self.vitals, self.log, self.muted, self.voice = {}, {}, [], False, None
         self.net = None
-        self.manners, self.desktop, self.quit = Manners(), jarvis_world.Desktop(), threading.Event()
+        self.manners, self.desktop, self.quit = Manners(Ledger()), jarvis_world.Desktop(), threading.Event()
+        self.memory, self.thought = jarvis_memory.Memory(), jarvis_thought.Thought()
         self.screen, self.meetings = True, jarvis_world.Reminder(jarvis_talk.KOREAN)
         self.desk = jarvis_approve.Desk(lambda text: self.talk.show_other(text))
+        self.warned = {}
         self.voice_lock, self.talk = threading.Lock(), jarvis_talk.Talk(self.note, self.speak, jarvis_talk.seated_brain())
+        self.talk.alarm = self.alarm
 
     def note(self, text):
-        with open(CONVERSATION, "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as f:
-            f.write("%s %s\n" % (time.strftime("%m-%d %H:%M:%S"), " ".join(text.split())))
+        try:
+            with open(CONVERSATION, "a", encoding="utf-8", opener=lambda p, f: os.open(p, f, 0o600)) as f:
+                f.write("%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), " ".join(text.split())))
+        except OSError as e:
+            self.alarm("대화 기록을 쓰지 못합니다: %s" % e)
         self.log = (self.log + [(time.strftime("%H:%M:%S"), " ".join(text.split()))])[-6:]
+
+    def alarm(self, text):
+        """A failure, to jarvis.log and the screen. The same words at most once in ten minutes."""
+        now = time.time()
+        if now - self.warned.get(text, 0) < WARN_SECONDS:
+            return
+        self.warned[text] = now
+        print(time.strftime("%Y-%m-%d %H:%M:%S alarm"), text, file=sys.stderr, flush=True)
+        self.talk.light.show(who="jarvis", text=text)
+
+    def warn(self, text):
+        if time.time() - self.warned.get(text, 0) >= WARN_SECONDS:
+            self.note(text)
+            self.alarm(text)
+
+    def step(self, what, work):
+        try:
+            work()
+        except Exception as e:
+            self.warn("점검 실패(%s): %s: %s" % (what, type(e).__name__, e))
 
     def say(self, lines):
         for line in lines:
             self.note(line)
         if lines and not self.muted:
             threading.Thread(target=self.speak, args=(" ".join(lines),), daemon=True).start()
+
+    def think(self, agents):
+        said = self.thought.due(agents, jarvis_world.meetings(), time.time(), mode=self.talk.mode, muted=self.muted, hush=self.talk.quiet_until)
+        for line in said:
+            self.talk.light.show(who="jarvis", text=line)
+        self.say(said)
 
     def speak(self, text):
         if self.talk.say(text):
@@ -187,41 +245,59 @@ class Monitor(threading.Thread):
     def run(self):
         first = True
         while True:
-            try:
-                new = dict(jarvis_world.orca(), **agents())
-                if new.get(brain := self.talk.brain.block, ("", "", ""))[1] != "blocked":
-                    new.pop(brain, None)
-                if self.screen:
-                    self.vitals = self.read_vitals()
-                if first:
-                    busy = sum(state == "working" for _, state, _ in new.values())
-                    line = "Hello, boss. Jarvis here, with %d agent%s at work." % (busy, "" if busy == 1 else "s")
-                    jarvis_talk.KOREAN[line] = "안녕하세요, 보스. 자비스입니다. 에이전트 %d개가 일하고 있습니다." % busy
-                    if jarvis_world.just_here(time.time()):
-                        self.note(line)
-                        self.talk.light.show(who="jarvis", text=line, ko=jarvis_talk.KOREAN[line])
-                    else:
-                        self.say([line])
+            first = self.look(first)
+
+    def look(self, first):
+        try:
+            new = dict(jarvis_world.orca(), **agents())
+            if new.get(brain := self.talk.brain.block, ("", "", ""))[1] != "blocked":
+                new.pop(brain, None)
+            if jarvis_world.blind():
+                self.warn("Orca를 읽지 못해 에이전트 알림이 멈췄습니다")
+            if self.screen:
+                self.step("상태", lambda: setattr(self, "vitals", self.read_vitals()))
+            if first:
+                busy = sum(state == "working" for _, state, _ in new.values())
+                line = "Hello, boss. Jarvis here, with %d agent%s at work." % (busy, "" if busy == 1 else "s")
+                jarvis_talk.KOREAN[line] = "안녕하세요, 보스. 자비스입니다. 에이전트 %d개가 일하고 있습니다." % busy
+                if jarvis_world.just_here(time.time()):
+                    self.note(line)
+                    self.talk.light.show(who="jarvis", text=line, ko=jarvis_talk.KOREAN[line])
                 else:
-                    captions, aloud = self.manners.news(new, time.time(), self.talk.mode not in ("", "standby"))
-                    for caption in captions:
-                        self.note(caption)
-                        self.talk.light.show(who="jarvis", text=caption)
-                    self.say(aloud)
-                self.agents, first = new, False
-                self.desktop.update(new)
-                self.talk.light.show(world=jarvis_world.sky(new, jarvis_world.meetings(), time.time()))
-                jarvis_world.tell_brain(new)
-                self.desk.look({i: name for i, (name, state, _) in new.items() if state == "blocked" and i != brain})
-                self.say(self.meetings.due(jarvis_world.meetings(), time.time()))
-            except Exception as e:
-                self.note("점검 실패: %s" % e)
-            states = [state for _, state, _ in self.agents.values()]
-            time.sleep(AWAY_POLL_SECONDS if jarvis_talk.seconds_away() > jarvis_talk.AWAY_SECONDS else POLL_SECONDS if "working" in states or "blocked" in states else CALM_SECONDS)
+                    self.say([line])
+            else:
+                self.step("알림", lambda: self.announce(new))
+            self.agents, first = new, False
+            self.step("바탕화면", lambda: self.desktop.update(new))
+            self.step("화면", lambda: self.talk.light.show(world=jarvis_world.sky(new, jarvis_world.meetings(), time.time())))
+            self.step("상황 전달", lambda: jarvis_world.tell_brain(new))
+            self.step("승인 창", lambda: self.desk.look({i: name for i, (name, state, _) in new.items() if state == "blocked" and i != brain}))
+            self.step("일정", lambda: self.say(self.meetings.due(jarvis_world.meetings(), time.time())))
+            self.step("생각", lambda: self.think(new))
+            self.step("기억 정리", lambda: self.memory.tick(self.talk.mode, time.time()))
+        except Exception as e:
+            self.warn("점검 실패: %s: %s" % (type(e).__name__, e))
+        self.step("대기", self.pause)
+        return first
+
+    def announce(self, new):
+        captions, aloud = self.manners.news(new, time.time(), self.talk.mode not in ("", "standby"))
+        for caption in captions:
+            self.note(caption)
+            self.talk.light.show(who="jarvis", text=caption)
+        self.say(aloud)
+
+    def pause(self):
+        states = [state for _, state, _ in self.agents.values()]
+        try:
+            away = jarvis_talk.seconds_away() > jarvis_talk.AWAY_SECONDS
+        except (OSError, subprocess.SubprocessError):
+            away = False    # ioreg hangs now and then; that must not end the watch over the agents
+        time.sleep(AWAY_POLL_SECONDS if away else POLL_SECONDS if "working" in states or "blocked" in states else CALM_SECONDS)
 
 
-MODE = {"": (DIM, "스페이스: 마이크 켬   m: 음소거   q: 종료"), "waking": (GOLD, "깨어나는 중…"),
-        "listening": (CYAN, "듣고 있습니다. 그냥 말씀하세요 (스페이스: 대화 끝)"), "standby": (DIM, "\"자비스\"라고 부르세요   스페이스: 마이크 끔   m: 음소거   q: 종료"), "hearing": (RED, "듣는 중…"),
+MODE = {"": (DIM, "스페이스: 깨우기   m: 음소거   q: 종료"), "waking": (GOLD, "깨어나는 중…"),
+        "listening": (CYAN, "듣고 있습니다. 그냥 말씀하세요 (스페이스: 마이크 끔)"), "standby": (DIM, "\"자비스\"라고 부르세요   스페이스: 마이크 끔   m: 음소거   q: 종료"), "hearing": (RED, "듣는 중…"),
         "thinking": (GOLD, "생각하는 중… 계속 말씀하셔도 됩니다"), "speaking": (CYAN, "말하는 중… 언제든 끼어드세요")}
 
 
@@ -246,7 +322,8 @@ def frame(m, t, cols, rows):
         c, word = LABEL.get(state, LABEL["idle"])
         lines.append("%s● %s%s  %s" % (c, word, OFF, fit(name + ("  " + msg if msg else ""), max(10, cols - 14))))
     lines.append("")
-    lines += ["%s%s%s" % (MODE[m.talk.mode] + (OFF,)), ""]
+    lines += ["%s%s%s" % (MODE[m.talk.mode] + (OFF,))]
+    lines += ["%s마이크 꺼짐 (스페이스: 켬)%s" % (GOLD, OFF) if m.talk.mic_muted else ""]
     said = [row for stamp, text in m.log[-3:] for row in wrap(stamp + "  " + text, max(10, cols - 4))]
     lines += [DIM + row + OFF for row in said[-5:]]
     lines = lines[:rows - 1]
@@ -264,6 +341,9 @@ def test():
     jarvis_gate.test()
     jarvis_world.test()
     jarvis_talk.test()
+    jarvis_memory.test()
+    jarvis_interrupt.test()
+    jarvis_thought.test()
     was = {"a": ("x", "working", ""), "b": ("y", "blocked", ""), "c": ("z", "idle", "")}
     now = {"a": ("x", "blocked", ""), "b": ("y", "blocked", ""), "c": ("z", "done", ""), "d": ("n", "blocked", "")}
     waits = ["Boss, x is waiting for you.", "Boss, y is waiting for you.", "Boss, n is waiting for you."]
@@ -309,6 +389,22 @@ def see_every_session():
         os.environ.pop(name, None)
 
 
+def tell_of_dead_threads(m):
+    """A thread that dies takes a feature with it, so it never goes unsaid."""
+    before = threading.excepthook
+
+    def hook(fault):
+        before(fault)
+        m.warn("자비스의 작업 하나가 멈췄습니다: %s. 다시 켜 주세요" % fault.exc_type.__name__)
+    threading.excepthook = hook
+
+
+def off_features(m):
+    off = [name for name, on in (("기억 정리(bin/jarvis_memory.py on)", jarvis_memory.read_state().get("on")), ("생각 말하기", m.thought.on)) if not on]
+    if off:
+        m.note("꺼져 있는 기능: " + ", ".join(off))
+
+
 def alone():
     see_every_session()
     held = only_one()
@@ -318,22 +414,26 @@ def alone():
         if what == "mute":
             m.muted = not m.muted
             m.talk.mute(m.muted)
-        elif what == "mic":
-            m.talk.toggle()
+        elif what in ("mic", "voice", "ptt"):
+            mic(m.talk, "mute" if what == "mic" else what)
         elif what == "log":
-            m.talk.light.show(card="## 지난 대화\n" + "\n".join("- **%s** %s" % line for line in m.log))
+            m.talk.light.show(card=chat_card())
         elif what == "home":
             m.desktop.toggle()
+        elif what == "thoughts":
+            m.note("생각 말하기: %s" % ("켬" if m.thought.toggle() else "끔"))
         elif what == "quit":
             m.quit.set()
     m.talk.on_menu, m.talk.on_answer, m.screen = menu, lambda yes: m.note(jarvis_approve.sentence(*m.desk.answer(yes))), False
     signal.signal(signal.SIGTERM, lambda *_: m.quit.set())
-    m.desktop.toggle()
+    m.talk.light.stays = True
+    tell_of_dead_threads(m)
+    off_features(m)
     m.start()
-    m.talk.toggle()
+    wake(m.talk)
     try:
         while not m.quit.wait(.1):
-            m.talk.tick()
+            m.step("시계", m.talk.tick)
     finally:
         m.talk.stop()
         m.talk.brain.close()
@@ -376,11 +476,12 @@ def main():
     m.talk.on_answer = lambda yes: m.note(jarvis_approve.sentence(*m.desk.answer(yes)))
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
+    tell_of_dead_threads(m)
     m.start()
     try:
         tty.setcbreak(fd)
         sys.stdout.write("\033[?1049h\033[?25l")
-        m.talk.toggle()
+        wake(m.talk)
         while True:
             cols, rows = shutil.get_terminal_size()
             m.talk.tick()
@@ -394,7 +495,7 @@ def main():
                     m.muted = not m.muted
                     m.talk.mute(m.muted)
                 if key == b" ":
-                    m.talk.toggle()
+                    mic(m.talk)
     except KeyboardInterrupt:
         pass
     finally:

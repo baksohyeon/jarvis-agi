@@ -1,5 +1,7 @@
 import AppKit
+import Carbon.HIToolbox
 import MetalKit
+import ScreenCaptureKit
 import SwiftUI
 
 let shader = """
@@ -246,18 +248,28 @@ struct Body {
 
 final class State: ObservableObject {
     @Published var mode = ""
+    @Published var bright = false
     @Published var text = ""
     @Published var card = ""
     @Published var ko = ""
     @Published var approve = ""
     @Published var over = ""
     var ticket = 0
-    var muted = false
+    @Published var muted = false
+    @Published var micMuted = false
+    @Published var ptt = false
+    var holding = false
+    var unheard: Bool { micMuted || mode == "deaf" }
+    @Published var barUp = false
+    @Published var typing = false
+    @Published var said = 0.0
+    @Published var saidFull = 60.0
+    var textRect = CGRect.zero
     @Published var cardBelow = false
     @Published var tight = false
     @Published var room = 352.0
     @Published var cardFull = 100.0
-    var cardRect = CGRect.zero, askRect = CGRect.zero
+    var cardRect = CGRect.zero, askRect = CGRect.zero, barRect = CGRect.zero
     @Published var shift = 0.0
     @Published var wideShift = 0.0
     @Published var askFull = 40.0
@@ -346,7 +358,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         func ease(_ v: inout Float, _ to: Float, _ rate: Float) { v += (to - v) * (1 - exp(-rate * dt)) }
         ease(&awake, resting ? 0 : 1, 4); ease(&shown, state.level, state.level > shown ? 22 : 8)
         ease(&think, mode == "thinking" || mode == "waking" ? 1 : 0, 4); ease(&hover, state.hover ? 1 : 0, 10); ease(&seen, mode.isEmpty ? 0 : 1, 5)
-        let want: SIMD3<Float> = mode == "hearing" ? .init(0.55, 0.95, 1) : mode == "thinking" ? .init(0.3, 0.62, 1) : mode == "off" || mode == "deaf" ? .init(0.10, 0.14, 0.17) : .init(0.2, 0.8, 1)
+        let want: SIMD3<Float> = mode == "hearing" ? .init(0.55, 0.95, 1) : mode == "thinking" ? .init(0.3, 0.62, 1) : mode == "off" ? .init(0.10, 0.14, 0.17) : .init(0.2, 0.8, 1)
         color += (want - color) * (1 - exp(-5 * dt))
         live(dt, now)
         let since = Float(now.timeIntervalSince(state.flareAt))
@@ -395,54 +407,96 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
 }
 
-let WIDTH = 820.0, HEIGHT = 1400.0, ORB = 460.0, REST: Float = 78, AWAKE: Float = 118, ice = Color(red: 0.72, green: 0.95, blue: 1), gold = Color(red: 1, green: 0.84, blue: 0.55)
+let WIDTH = 820.0, HEIGHT = 1400.0, ORB = 460.0, NEAR = 178.0, FAR = 236.0, REST: Float = 78, AWAKE: Float = 118, ice = Color(red: 0.72, green: 0.95, blue: 1), gold = Color(red: 1, green: 0.84, blue: 0.55)
 func say(_ word: String) { print(word); fflush(stdout); if word.hasPrefix("approve") || word.hasPrefix("deny") { state.approve = "" } }
+func history() { if state.card.hasPrefix("## 지난 대화") { state.card = "" } else { say("log") } }
 func answer(_ word: String) {
     guard let event = NSApp.currentEvent?.cgEvent, event.getIntegerValueField(.eventSourceUnixProcessID) == 0 else { return }
     say("\(word) \(state.ticket)")
 }
 
+var ink: Color { state.bright ? Color(white: 0.08) : .white }
+var glow: Color { state.bright ? Color(red: 0, green: 0.42, blue: 0.6) : Color(red: 0.55, green: 0.92, blue: 1) }
+
 struct Card: View {
     let text: String
+    @ObservedObject var s = state
     func rich(_ s: String) -> Text {
         Text((try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s))
+    }
+    @ViewBuilder func turn(_ line: String) -> some View {
+        let part = line.dropFirst().split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+        if part.count == 3 {
+            let who = part[0], mine = who == "me"
+            if who == "d" || who == "n" {
+                Text(who == "d" ? part[2] : "\(part[2])  \(part[1])").font(.system(size: 11.5)).foregroundStyle(ink.opacity(0.55))
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 2)
+            } else {
+                VStack(alignment: mine ? .trailing : .leading, spacing: 4) {
+                    Text("\(mine ? "나" : "자비스")  \(part[1])").font(.system(size: 11, weight: .medium)).foregroundStyle(mine ? ink.opacity(0.6) : glow)
+                    let said = part[2].split(separator: "\t", maxSplits: 1).map(String.init)
+                    VStack(alignment: .leading, spacing: 7) {
+                        ForEach(Array(said.enumerated()), id: \.offset) { _, words in
+                            Text(words).foregroundStyle(!mine && words.range(of: "[가-힣]", options: .regularExpression) == nil ? glow : ink)
+                        }
+                    }
+                        .font(.system(size: 14.5)).lineSpacing(5).textSelection(.enabled)
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background((mine ? glow.opacity(0.22) : ink.opacity(0.09)), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .padding(mine ? .leading : .trailing, 44).padding(.top, 5)
+                .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+            }
+        }
     }
     var body: some View {
         let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                if line.hasPrefix("|") {
+                if line.hasPrefix("@") {
+                    turn(line)
+                } else if line.hasPrefix("|") {
                     let cells = line.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
                     if !cells.allSatisfy({ $0.allSatisfy { "-: ".contains($0) } }) {
                         HStack(alignment: .top, spacing: 12) {
                             ForEach(Array(cells.enumerated()), id: \.offset) { i, cell in
-                                rich(cell).frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(i == 0 ? ice : .white.opacity(0.92))
+                                rich(cell).frame(maxWidth: .infinity, alignment: .leading).foregroundStyle(ink).fontWeight(i == 0 ? .medium : .regular)
                             }
                         }
-                        Rectangle().fill(ice.opacity(0.16)).frame(height: 0.5)
+                        Rectangle().fill(ink.opacity(0.3)).frame(height: 0.5)
                     }
                 } else if line.hasPrefix("#") {
-                    rich(line.trimmingCharacters(in: CharacterSet(charactersIn: "# "))).font(.system(size: 14, weight: .semibold)).foregroundStyle(ice)
+                    rich(line.trimmingCharacters(in: CharacterSet(charactersIn: "# "))).font(.system(size: 17, weight: .medium))
                 } else {
-                    rich(line.hasPrefix("- ") ? "·  " + line.dropFirst(2) : line).foregroundStyle(.white.opacity(0.94))
+                    rich(line.hasPrefix("- ") ? "·  " + line.dropFirst(2) : line)
                 }
             }
         }
-        .font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading).padding(16)
-        .modifier(Pane(radius: 26, dim: 0.34))
+        .font(.system(size: 14)).frame(maxWidth: .infinity, alignment: .leading).padding(22)
+        .modifier(Pane(radius: 24, reading: true))
         .environment(\.colorScheme, .dark)
     }
 }
 
+struct Mist: NSViewRepresentable {
+    let bright: Bool
+    func makeNSView(context: Context) -> NSVisualEffectView { let v = NSVisualEffectView(); v.blendingMode = .behindWindow; v.state = .active; return v }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) { v.material = bright ? .popover : .hudWindow; v.appearance = NSAppearance(named: bright ? .aqua : .darkAqua) }
+}
+
 struct Pane: ViewModifier {
-    let radius: Double, dim: Double
+    let radius: Double
+    var reading = false
+    @ObservedObject var s = state
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let edge = shape.strokeBorder(LinearGradient(colors: [ink.opacity(0.7), ink.opacity(0.12), ink.opacity(0.32)], startPoint: .top, endPoint: .bottom), lineWidth: 0.5).allowsHitTesting(false)
+        let written = content.foregroundStyle(ink).shadow(color: (s.bright ? Color.white : .black).opacity(0.55), radius: 1.5)
+        let mist = Mist(bright: s.bright).opacity(0.8).mask(shape.inset(by: 16).fill(.black).blur(radius: 12))
         if #available(macOS 26.0, *) {
-            content.glassEffect(.regular.tint(.white.opacity(0.1)), in: shape)
-                .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.5), .white.opacity(0.06), .white.opacity(0.06), .white.opacity(0.28)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.7).allowsHitTesting(false))
+            written.background(mist).glassEffect(reading ? .regular : .clear, in: shape).overlay(edge)
         } else {
-            content.background(.black.opacity(dim)).background(.ultraThinMaterial).clipShape(shape).overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+            written.background(.ultraThinMaterial).clipShape(shape).overlay(edge)
         }
     }
 }
@@ -450,14 +504,34 @@ struct Pane: ViewModifier {
 struct Choice: ButtonStyle {
     let main: Bool
     @ObservedObject var s = state
+    @Environment(\.accessibilityReduceMotion) var still
     func makeBody(configuration: Configuration) -> some View {
         let me = main ? "approve" : "deny", lit = s.over == me
-        return configuration.label.font(.system(size: 15, weight: main ? .semibold : .medium)).foregroundStyle(.white)
-            .frame(maxWidth: .infinity).frame(height: 44)
-            .background(Capsule().fill(main ? Color(red: 0.05, green: 0.56, blue: 0.86).opacity(lit ? 1 : 0.9) : .white.opacity(lit ? 0.24 : 0.15)))
-            .scaleEffect(configuration.isPressed ? 0.96 : 1).contentShape(Capsule())
+        let fill = main ? Color(red: 0, green: 0.42, blue: 0.92).opacity(lit ? 1 : 0.92) : ink.opacity(lit ? 0.24 : 0.14)
+        let face = configuration.label.font(.system(size: 16, weight: .semibold)).foregroundStyle(main ? .white : ink).shadow(color: .clear, radius: 0)
+            .frame(maxWidth: .infinity).frame(height: 46).background(Capsule().fill(fill)).contentShape(Capsule())
+        return Group { if #available(macOS 26.0, *) { face.glassEffect(.clear.interactive(), in: Capsule()) } else { face } }
+            .overlay(Capsule().strokeBorder(.white.opacity(main ? 0.45 : 0.3), lineWidth: 0.5).allowsHitTesting(false))
+            .scaleEffect(still ? 1 : configuration.isPressed ? 0.97 : lit ? 1.02 : 1)
             .onHover { s.over = $0 ? me : s.over == me ? "" : s.over }
             .animation(.spring(duration: 0.25), value: configuration.isPressed).animation(.easeOut(duration: 0.15), value: lit)
+    }
+}
+
+struct Key: ButtonStyle {
+    let name: String
+    @ObservedObject var s = state
+    @Environment(\.accessibilityReduceMotion) var still
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.frame(width: 68, height: 54)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(ink.opacity(configuration.isPressed ? 0.22 : s.over == name ? 0.12 : 0.001)))
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill((s.bright ? Color.white : .black).opacity(0.24)))
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .modifier(Pane(radius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(glow.opacity(s.over == name ? 0.9 : 0), lineWidth: 1).allowsHitTesting(false))
+            .scaleEffect(still ? 1 : configuration.isPressed ? 0.94 : s.over == name ? 1.06 : 1)
+            .onHover { s.over = $0 ? name : s.over == name ? "" : s.over }
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed).animation(.easeOut(duration: 0.15), value: s.over == name)
     }
 }
 
@@ -466,79 +540,156 @@ struct Approval: View {
     let text: String
     var body: some View {
         let cut = text.range(of: "\n\n"), from = cut.map { String(text[..<$0.lowerBound]) } ?? "Jarvis", ask = cut.map { String(text[$0.upperBound...]) } ?? text
-        let long = s.askFull > 200
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("이대로 할까요, 보스?").font(.system(size: 19, weight: .semibold)).foregroundStyle(.white)
-                Text(from).font(.system(size: 13)).foregroundStyle(.white.opacity(0.65)).lineLimit(1).truncationMode(.middle)
-            }.padding(.horizontal, 6)
+        let tall = min(200, max(80, s.room - 230 - (s.typing ? 56 : 0))), long = s.askFull > tall
+        VStack(alignment: .leading, spacing: 14) {
+            Text("이대로 할까요, 보스?").font(.system(size: 19, weight: .medium))
             ScrollView {
-                Text(ask).font(.system(size: 12, design: .monospaced)).lineSpacing(4).foregroundStyle(.white.opacity(0.92))
-                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                Text(ask).font(.system(size: 13, design: .monospaced)).lineSpacing(5)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.askFull = $0 }
             }
-            .frame(height: min(200, s.askFull)).scrollDisabled(!long)
-            .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: long ? 0.84 : 1), .init(color: .black.opacity(long ? 0.12 : 1), location: 1)], startPoint: .top, endPoint: .bottom))
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.black.opacity(0.16)))
+            .frame(height: min(tall, s.askFull)).scrollDisabled(!long).scrollIndicators(.visible)
+            .overlay(alignment: .leading) { Rectangle().fill(ink.opacity(0.4)).frame(width: 0.5) }
+            if long { Text("아래로 더 있습니다").font(.system(size: 12, weight: .semibold)).padding(.leading, 12).padding(.top, -8) }
+            Text(from).font(.system(size: 13)).opacity(0.8).lineLimit(1).truncationMode(.middle)
             HStack(spacing: 10) {
-                Button("거절") { answer("deny") }.buttonStyle(Choice(main: false))
-                Button("승인") { answer("approve") }.buttonStyle(Choice(main: true))
+                Button { answer("deny") } label: { Label("거절", systemImage: "xmark") }.buttonStyle(Choice(main: false))
+                Button { answer("approve") } label: { Label("승인", systemImage: "checkmark") }.buttonStyle(Choice(main: true))
             }
         }
-        .padding(18).modifier(Pane(radius: 34, dim: 0.34))
+        .padding(22).modifier(Pane(radius: 24))
     }
 }
 
 struct Words: View {
     @ObservedObject var s = state
+    @Environment(\.accessibilityReduceMotion) var still
+    // Panels come out of the orb and leave by fading.
+    var arrive: AnyTransition {
+        still ? .opacity : .asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.96)).combined(with: .offset(y: s.tight ? 12 : -12)), removal: .opacity)
+    }
+    var move: Animation { still ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 0.85) }
+    func tab(_ symbol: String, _ name: String, _ does: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 18, weight: .semibold)).frame(height: 22).contentTransition(.symbolEffect(.replace))
+                Text(name).font(.system(size: 11, weight: .semibold))
+            }
+        }.buttonStyle(Key(name: name)).help(does).accessibilityLabel(does)
+    }
+    var doing: (String, String) {
+        if !s.approve.isEmpty { return ("checkmark.shield", "승인 대기") }
+        if s.micMuted && ["standby", "listening", "deaf"].contains(s.mode) { return ("mic.slash", "마이크 꺼짐") }
+        if s.ptt && ["standby", "listening"].contains(s.mode) { return ("hand.tap", "눌러서 말하기") }
+        switch s.mode {
+        case "hearing", "listening": return ("waveform", "듣는 중")
+        case "thinking": return ("ellipsis", "생각 중")
+        case "speaking": return ("speaker.wave.3", "말하는 중")
+        case "waking": return ("sunrise", "깨는 중")
+        case "off": return ("powersleep", "잠듦")
+        case "deaf": return ("ear.trianglebadge.exclamationmark", "안 들림")
+        default: return ("moon.zzz", "대기 중")
+        }
+    }
+    var bar: some View {
+        HStack(spacing: 8) {
+            tab("keyboard", "입력", "글로 말하기") { writing.open() }
+            tab("clock.arrow.circlepath", "대화", "지난 대화 보기") { history() }
+            VStack(spacing: 4) {
+                Image(systemName: doing.0).font(.system(size: 17, weight: .semibold)).frame(height: 22)
+                    .contentTransition(.symbolEffect(.replace)).symbolEffect(.variableColor.iterative, isActive: !still && ["hearing", "listening", "thinking", "speaking"].contains(s.mode))
+                Text(doing.1).font(.system(size: 11, weight: .medium)).contentTransition(.opacity)
+            }
+            .animation(.easeOut(duration: 0.2), value: doing.1).frame(width: 86, height: 54).background(Capsule().fill((s.bright ? Color.white : .black).opacity(0.24))).modifier(Pane(radius: 27)).accessibilityElement(children: .combine)
+            tab(s.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", "소리", s.muted ? "소리 켜기" : "소리 끄기") { s.muted.toggle(); say("mute") }
+            tab(s.micMuted || s.mode == "off" ? "mic.slash.fill" : "mic.fill", "마이크", s.mode == "off" ? "깨우기" : s.micMuted ? "마이크 켜기" : s.ptt ? "누르고 있는 동안 말하기" : "마이크 끄기") {
+                if s.mode == "off" || s.micMuted || !s.ptt { say("mic") }
+            }
+            .simultaneousGesture(DragGesture(minimumDistance: 0)
+                .onChanged { _ in if s.ptt && !s.micMuted && s.mode != "off" { hold(true) } }
+                .onEnded { _ in hold(false) })
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { s.barRect = $0 }
+        .offset(x: s.shift, y: s.barUp ? -194 : 194)
+    }
     var card: some View {
         ScrollView(.vertical) {
             Card(text: s.card).fixedSize(horizontal: false, vertical: true).frame(width: 460)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.cardFull = $0 }
                 .onTapGesture { s.card = "" }
         }
-        .id(s.card).frame(width: 460).frame(maxHeight: s.cardFull).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .defaultScrollAnchor(s.card.hasPrefix("## 지난 대화") ? .bottom : .top)
+        .id(s.card).frame(width: 460).frame(maxHeight: min(s.cardFull, max(120, s.room - typed - (s.text.isEmpty ? 0 : s.said + 10)))).clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { s.cardRect = $0 }
-        .offset(x: s.shift).transition(.scale(scale: 0.86).combined(with: .opacity))
+        .offset(x: s.shift).transition(arrive)
     }
-    @ViewBuilder var words: some View {
-        if s.tight { subtitle; approval } else { approval; subtitle }
+    var typed: Double { s.typing ? 56 : 0 }
+    @ViewBuilder var field: some View {
+        if s.typing {
+            Color.clear.frame(width: 380, height: 46)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { writing.sit($0) }
+                .offset(x: s.shift)
+        }
     }
+    // English in the accent colour, Korean in ink. Never cut off: what does not fit scrolls.
     @ViewBuilder var subtitle: some View {
         if !s.text.isEmpty {
-            VStack(spacing: 5) {
-                Text(s.text).font(.system(size: 21, weight: .medium)).foregroundStyle(s.who == "you" ? .white : ice)
-                if !s.ko.isEmpty { Text(s.ko).font(.system(size: 21)).foregroundStyle(.white.opacity(0.95)) }
+            let tall = max(120, s.room - typed - (s.card.isEmpty ? 0 : 130))
+            ScrollView(.vertical) {
+                VStack(spacing: 9) {
+                    Text(s.text).font(.system(size: 19, weight: .medium)).foregroundStyle(s.who == "jarvis" ? glow : ink)
+                    if !s.ko.isEmpty { Text(s.ko).font(.system(size: 17)).foregroundStyle(ink) }
+                }
+                .lineSpacing(5).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 26).padding(.vertical, 16).frame(maxWidth: 560)
+                .modifier(Pane(radius: 26, reading: true))
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.saidFull = $0 }
             }
-            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-            .lineLimit(5).multilineTextAlignment(.center)
-                .padding(.horizontal, 22).padding(.vertical, 12)
-                .modifier(Pane(radius: 26, dim: 0.34))
-                .frame(maxWidth: 560).offset(x: s.wideShift).transition(.opacity)
+            .scrollIndicators(s.saidFull > tall ? .visible : .hidden)
+            .id(s.text).frame(width: 560, height: min(tall, s.saidFull)).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { s.textRect = $0 }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.said = $0 }
+            .offset(x: s.wideShift).transition(arrive)
         }
     }
     @ViewBuilder var approval: some View {
         if !s.approve.isEmpty {
             Approval(text: s.approve).frame(width: 460).environment(\.colorScheme, .dark)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { s.askRect = $0 }
-            .offset(x: s.shift)
+            .offset(x: s.shift).transition(arrive)
+        }
+    }
+    // Far from the orb to near: card, spoken words, input. A question stands alone.
+    @ViewBuilder var side: some View {
+        VStack(spacing: 10) {
+            if !s.tight { field }
+            if !s.approve.isEmpty {
+                approval
+            } else {
+                if s.tight && !s.card.isEmpty { card }
+                subtitle
+                if !s.tight && !s.card.isEmpty { card }
+            }
+            if s.tight { field }
         }
     }
     var body: some View {
+        let top = s.barUp ? FAR : NEAR, bottom = s.barUp ? NEAR : FAR
         VStack(spacing: 0) {
-            VStack { Spacer(minLength: 0); if !s.card.isEmpty && !s.cardBelow { card }; if s.tight { VStack(spacing: 10) { words }.padding(.top, 10) } }.frame(height: s.room).padding(.top, HEIGHT / 2 - 178 - s.room)
-            Color.clear.frame(height: 356)
-            VStack(spacing: 10) {
-                if !s.tight { words }
-                if !s.card.isEmpty && s.cardBelow { card }
-                Spacer(minLength: 0)
-            }.frame(height: s.room).padding(.bottom, HEIGHT / 2 - 178 - s.room)
+            VStack { Spacer(minLength: 0); if s.tight { side } }.frame(height: s.room).padding(.top, HEIGHT / 2 - top - s.room)
+            Color.clear.frame(height: top + bottom)
+            VStack { if !s.tight { side }; Spacer(minLength: 0) }.frame(height: s.room).padding(.bottom, HEIGHT / 2 - bottom - s.room)
         }
-        .animation(.spring(duration: 0.45), value: s.card).animation(.easeOut(duration: 0.2), value: s.text)
+        .overlay { if !s.mode.isEmpty { bar } }
+        .animation(move, value: s.card).animation(move, value: s.approve).animation(move, value: s.text.isEmpty).animation(move, value: s.typing)
     }
 }
 
-final class Panel: NSPanel {
+class LitPanel: NSPanel {
+    @objc(_hasActiveAppearance) dynamic func activeLook() -> Bool { true }
+    @objc(_hasKeyAppearance) dynamic func keyLook() -> Bool { true }
+}
+final class Panel: LitPanel {
     override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
 }
 final class Grip: NSView {
@@ -552,13 +703,14 @@ final class Grip: NSView {
     }
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
-        for (title, word) in [(state.muted ? "소리 켜기" : "소리 끄기", "mute"), (state.mode == "off" ? "마이크 켜기" : "마이크 끄기", "mic"), ("글로 말하기", "write"), ("지난 대화 보기", "log"), ("바탕화면 켜기/끄기", "home"), ("-", ""), ("자비스 종료", "quit")] {
+        for (title, word) in [(state.muted ? "소리 켜기" : "소리 끄기", "mute"), (state.mode == "off" ? "깨우기" : state.micMuted ? "마이크 켜기" : "마이크 끄기", "mic"), ("음성 감지로 듣기", "voice"), ("눌러서 말하기 (⌃⌥T)", "ptt"), ("글로 말하기", "write"), ("지난 대화 보기", "log"), ("바탕화면 켜기/끄기", "home"), ("생각 말하기 켜기/끄기", "thoughts"), ("-", ""), ("자비스 종료", "quit")] {
             let item = title == "-" ? NSMenuItem.separator() : NSMenuItem(title: title, action: #selector(choose), keyEquivalent: "")
             item.representedObject = word; item.target = self; menu.addItem(item)
+            if word == (state.ptt ? "ptt" : "voice") { item.state = .on }
         }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
-    @objc func choose(_ item: NSMenuItem) { if let w = item.representedObject as? String { if w == "write" { writing.open(); return }; if w == "mute" { state.muted.toggle() }; say(w) } }
+    @objc func choose(_ item: NSMenuItem) { if let w = item.representedObject as? String { if w == "write" { writing.open(); return }; if w == "mute" { state.muted.toggle() }; if w == "log" { history() } else { say(w) } } }
     override func mouseUp(with event: NSEvent) {
         NSCursor.pop()
         if moved { remember() } else if overSphere(NSEvent.mouseLocation) { touched() } else { state.card = "" }
@@ -588,7 +740,7 @@ final class Glass: NSHostingView<Words> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? {
         let p = window!.convertPoint(toScreen: point)
-        return !overSphere(p) && (overQuestion(p) || overCard(p)) ? super.hitTest(point) : nil
+        return !overSphere(p) && (overQuestion(p) || overCard(p) || overText(p) || overBar(p)) ? super.hitTest(point) : nil
     }
 }
 final class Through: NSView { override func hitTest(_ point: NSPoint) -> NSView? { nil } }
@@ -600,7 +752,15 @@ root.addSubview(light)
 root.addSubview(words)
 window.contentView = root
 
-final class Writing: NSPanel, NSTextFieldDelegate {
+struct Line2: View {
+    @ObservedObject var s = state
+    var body: some View {
+        HStack { Spacer(); Image(systemName: "return").font(.system(size: 13, weight: .medium)).opacity(0.8).padding(.trailing, 18) }
+            .frame(width: 372, height: 42).modifier(Pane(radius: 21))
+            .overlay(RoundedRectangle(cornerRadius: 21, style: .continuous).strokeBorder(glow.opacity(0.8), lineWidth: 1))
+    }
+}
+final class Writing: LitPanel, NSTextFieldDelegate {
     let field = NSTextField()
     override var canBecomeKey: Bool { true }
     init() {
@@ -610,9 +770,9 @@ final class Writing: NSPanel, NSTextFieldDelegate {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         appearance = NSAppearance(named: .darkAqua)
         let all = NSRect(x: 0, y: 0, width: 380, height: 46), root = NSView(frame: all)
-        let glass = NSHostingView(rootView: Color.clear.frame(width: 372, height: 42).modifier(Pane(radius: 21, dim: 0.34)))
+        let glass = NSHostingView(rootView: Line2())
         glass.frame = all
-        field.frame = .init(x: 24, y: 11, width: 332, height: 24)
+        field.frame = .init(x: 24, y: 11, width: 310, height: 24)
         field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
         field.font = .systemFont(ofSize: 17, weight: .medium); field.textColor = .white
         field.cell?.usesSingleLineMode = true; field.cell?.isScrollable = true
@@ -621,14 +781,23 @@ final class Writing: NSPanel, NSTextFieldDelegate {
         contentView = root
     }
     func open() {
-        let area = window.screen?.visibleFrame ?? .infinite
-        let middle = NSPoint(x: window.frame.midX, y: window.frame.midY), y = middle.y + (state.tight ? -176 : 130)
-        setFrameOrigin(.init(x: min(max(middle.x - 190, area.minX + 8), area.maxX - 388), y: min(max(y, area.minY + 8), area.maxY - 54)))
+        dress()
+        if !isVisible { alphaValue = 0 }
+        state.typing = true
         window.addChildWindow(self, ordered: .above)
         makeKeyAndOrderFront(nil)
         makeFirstResponder(field)
+        (field.currentEditor() as? NSTextView)?.insertionPointColor = NSColor(glow)
     }
-    func away() { window.removeChildWindow(self); orderOut(nil) }
+    func dress() {
+        field.textColor = state.bright ? NSColor(white: 0.08, alpha: 1) : .white
+        (field.currentEditor() as? NSTextView)?.textColor = field.textColor
+    }
+    func sit(_ slot: CGRect) {
+        setFrameOrigin(.init(x: window.frame.minX + slot.minX, y: window.frame.maxY - slot.maxY))
+        alphaValue = 1
+    }
+    func away() { state.typing = false; window.removeChildWindow(self); orderOut(nil) }
     override func resignKey() { super.resignKey(); away() }
     func send() {
         let words = field.stringValue.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
@@ -649,6 +818,11 @@ final class Writing: NSPanel, NSTextFieldDelegate {
     }
 }
 let writing = Writing()
+func hold(_ down: Bool) {
+    guard down != state.holding else { return }
+    state.holding = down
+    say(down ? "talk" : "release")
+}
 func touched() {
     if writing.isVisible { writing.away(); return }
     switch state.mode {
@@ -663,9 +837,12 @@ func overSphere(_ p: NSPoint) -> Bool {
     !state.mode.isEmpty && hypot(p.x - center().x, p.y - center().y) < (["standby", "off", "deaf"].contains(state.mode) ? 100 : 140)
 }
 func overCard(_ p: NSPoint) -> Bool {
-    !state.card.isEmpty && inside(state.cardRect, p)
+    !state.card.isEmpty && state.approve.isEmpty && inside(state.cardRect, p)
 }
+// Only a subtitle too long to show at once takes the pointer, for the wheel.
+func overText(_ p: NSPoint) -> Bool { !state.text.isEmpty && state.approve.isEmpty && state.saidFull > state.said + 1 && inside(state.textRect, p) }
 func overQuestion(_ p: NSPoint) -> Bool { !state.approve.isEmpty && inside(state.askRect, p) }
+func overBar(_ p: NSPoint) -> Bool { !state.mode.isEmpty && inside(state.barRect, p) }
 func inside(_ r: CGRect, _ p: NSPoint) -> Bool { r.contains(.init(x: p.x - window.frame.minX, y: window.frame.maxY - p.y)) }
 func away(_ r: NSRect) -> Double { hypot(center().x - min(max(center().x, r.minX), r.maxX), center().y - min(max(center().y, r.minY), r.maxY)) }
 func moveTo(_ p: NSPoint) { window.setFrameOrigin(.init(x: p.x - WIDTH / 2, y: p.y - HEIGHT / 2)); settle() }
@@ -679,13 +856,49 @@ func settle() {
         }
         state.shift = inward(238); state.wideShift = inward(288)
     }
-    if let area = screen?.visibleFrame { state.tight = center().y - area.minY < min(178 + 490, area.maxY - center().y) }
-    if let area = screen?.visibleFrame { state.room = min(HEIGHT / 2, max(320, state.cardBelow ? center().y - area.minY : area.maxY - center().y)) - 178 - 8 }
+    if let area = screen?.visibleFrame { state.tight = center().y - area.minY < min(NEAR + 490, area.maxY - center().y) }
+    if let area = screen?.visibleFrame { state.barUp = center().y - area.minY < 224 }
+    if let area = screen?.visibleFrame { state.room = min(HEIGHT / 2, max(320, state.cardBelow ? center().y - area.minY : area.maxY - center().y)) - FAR - 8 }
+}
+func shine(_ light: Double) {
+    let bright = light > (state.bright ? 0.52 : 0.62)
+    guard bright != state.bright else { return }
+    state.bright = bright; writing.dress()
+}
+func systemLight() -> Double { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua ? 1 : 0 }
+var looking = false
+@MainActor func glance() async {
+    guard !looking, !state.mode.isEmpty else { return }
+    guard CGPreflightScreenCaptureAccess(), let screen = window.screen, let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else { return shine(systemLight()) }
+    looking = true
+    defer { looking = false }
+    let y = state.tight ? center().y + 180 : center().y - 440
+    let spot = NSRect(x: center().x + state.shift - 200, y: y, width: 400, height: 260).intersection(screen.frame)
+    guard spot.width > 20, spot.height > 20 else { return }
+    do {
+        let all = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = all.displays.first(where: { $0.displayID == number }) else { return }
+        let mine = all.windows.filter { $0.owningApplication?.processID == getpid() }
+        let setup = SCStreamConfiguration()
+        setup.sourceRect = .init(x: spot.minX - screen.frame.minX, y: screen.frame.maxY - spot.maxY, width: spot.width, height: spot.height)
+        setup.width = 16; setup.height = 12; setup.showsCursor = false
+        let small = try await SCScreenshotManager.captureImage(contentFilter: .init(display: display, excludingWindows: mine), configuration: setup)
+        var dots = [UInt8](repeating: 0, count: 16 * 12)
+        guard let grey = CGContext(data: &dots, width: 16, height: 12, bitsPerComponent: 8, bytesPerRow: 16, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+        grey.draw(small, in: .init(x: 0, y: 0, width: 16, height: 12))
+        shine(Double(dots.reduce(0) { $0 + Int($1) }) / Double(dots.count) / 255)
+    } catch { shine(systemLight()) }
 }
 func putAway(_ stamp: Date, after seconds: Double) {
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
         guard state.cardAt == stamp else { return }
         if overCard(NSEvent.mouseLocation) { putAway(stamp, after: 5) } else { state.card = "" }
+    }
+}
+func fade(_ stamp: Date, after seconds: Double) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+        guard state.textAt == stamp else { return }
+        if overText(NSEvent.mouseLocation) { fade(stamp, after: 5) } else { state.text = "" }
     }
 }
 func remember() { UserDefaults.standard.set([center().x, center().y], forKey: "jarvis.hologram.center"); settle() }
@@ -708,11 +921,12 @@ let heartbeat = Timer(timeInterval: 0.25, repeats: true) { _ in
     ownClock = clock
 }
 RunLoop.main.add(heartbeat, forMode: .common)
+Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in Task { @MainActor in await glance() } }
 Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
     if NSEvent.pressedMouseButtons != 0 { return }
     let p = NSEvent.mouseLocation
     state.hover = overSphere(p)
-    window.ignoresMouseEvents = !(state.hover || overCard(p) || overQuestion(p))
+    window.ignoresMouseEvents = !(state.hover || overCard(p) || overText(p) || overQuestion(p) || overBar(p))
 }
 if ProcessInfo.processInfo.environment["HOLOGRAM_STALL"] != nil {
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { metal.isPaused = true }
@@ -734,6 +948,23 @@ if ProcessInfo.processInfo.environment["HOLOGRAM_TEST"] != nil {
     }
 }
 window.orderFrontRegardless()
+// Carbon hot keys work in every app and need no Accessibility permission.
+if ProcessInfo.processInfo.environment["HOLOGRAM_TEST"] == nil {
+    var kinds = [kEventHotKeyPressed, kEventHotKeyReleased].map { EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0)) }
+    InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+        var key = EventHotKeyID()
+        GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &key)
+        let down = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+        if key.id == 1 { hold(down) } else if down { say("mic") }
+        return noErr
+    }, kinds.count, &kinds, nil, nil)
+    for (id, code) in [(1, kVK_ANSI_T), (2, kVK_ANSI_M)] {
+        var key: EventHotKeyRef?
+        let status = RegisterEventHotKey(UInt32(code), UInt32(controlKey | optionKey), EventHotKeyID(signature: OSType(0x4A525653), id: UInt32(id)), GetApplicationEventTarget(), 0, &key)
+        if status != noErr { FileHandle.standardError.write("hotkey \(id) is not available: \(status)\n".data(using: .utf8)!) }
+    }
+}
+if ProcessInfo.processInfo.environment["HOLOGRAM_TYPE"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { writing.open(); writing.field.stringValue = "내일 오전 회의를 오후로 옮겨 줘" } }
 FileHandle.standardError.write("window \(window.windowNumber)\n".data(using: .utf8)!)
 
 DispatchQueue.global().async {
@@ -743,6 +974,11 @@ DispatchQueue.global().async {
             if e["flare"] != nil { state.flareAt = Date() }
             if e["pass"] != nil { state.passAt = Date() }
             if let w = e["world"] as? [String: Any] { state.look(at: w) }
+            if let m = e["mic"] as? [String: Any] {
+                state.micMuted = m["muted"] as? Bool ?? false
+                state.ptt = m["input"] as? String == "ptt"
+                if state.micMuted || !state.ptt { state.holding = false }
+            }
             if let v = e["level"] as? Double { state.level = Float(max(0, min(1, v))) }
             if let m = e["mode"] as? String, m != state.mode {
                 state.mode = m
@@ -754,10 +990,11 @@ DispatchQueue.global().async {
                 state.ko = e["ko"] as? String ?? ""
                 let stamp = Date()
                 state.textAt = stamp
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6 + Double(t.count) / 12) { if state.textAt == stamp { state.text = "" } }
+                fade(stamp, after: 6 + Double(t.count + state.ko.count) / 12)
             }
             if let a = e["approve"] as? String { state.approve = a }
             if let n = e["ticket"] as? Int { state.ticket = n }
+            if e["approve"] != nil || e["card"] != nil || e["text"] != nil { Task { @MainActor in await glance() } }
             if let c = e["card"] as? String {
                 state.card = c
                 let stamp = Date()

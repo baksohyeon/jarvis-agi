@@ -1,6 +1,6 @@
 # 자비스 상태 머신
 
-감사 기준: 커밋 `979eb2c` (2026-12-28). 에이전트에게 일 맡기기는 `7fa3ed9` (2026-12-30).
+감사 기준: 커밋 `979eb2c` (2026-12-28). 에이전트에게 일 맡기기는 `7fa3ed9` (2026-12-30). 같은 날 조용한 실패 위주로 다시 감사했다(이슈 8).
 
 상태 (2026-12-29): 재현한 결함 14건과 실제 사용 중에 드러난 E1, 리뷰에서 나온 F1~F3, 무음 실주행에서 나온 G1~G4, 실제 사용에서 나온 G5, 일 맡기기에서 나온 R1~R21을 모두 고쳤다. 남은 한계는 [일 맡기기](#에이전트에게-일-맡기기)에 있다.
 
@@ -10,7 +10,7 @@
 
 사건 순서 전수 탐색: `/usr/bin/python3 test/statemachine_orders.py 9` (옛 코드는 `JARVIS_BIN=폴더`로 가리킨다)
 
-코드 지문: `1bc8b49179522175`
+코드 지문: `d7de71808c94ce97`
 
 시각, 숫자 타이머, Rex와 Orca의 에이전트 목록은 두뇌를 거치지 않고 맥에서 답한다. 나머지 요청은 지원하면 세션 시스템 프롬프트를 쓰고, 아니면 첫 요청에 페르소나를 함께 보낸다. 최종 글은 음성을 만드는 동안 먼저 보일 수 있다.
 
@@ -18,7 +18,7 @@
 
 ## 범위
 
-- 안: `bin/jarvis`, `jarvis_talk.py`, `jarvis_approve.py`, `jarvis_world.py`, `jarvis_acp.py`, `jarvis_crew.py`, `jarvis_rex.py`, `jarvis_orca.py`, `jarvis_quick.py`, `jarvis_desk.py`, `converse`, `voice`
+- 안: `launcher.swift`, `jarvis_memory.py`, `bin/jarvis`, `jarvis_talk.py`, `jarvis_approve.py`, `jarvis_world.py`, `jarvis_acp.py`, `jarvis_crew.py`, `jarvis_rex.py`, `jarvis_orca.py`, `jarvis_quick.py`, `jarvis_desk.py`, `converse`, `voice`
 - 닿는 자리만: `duplex.swift`, `hologram.swift`, `lab`, `speak`, `guard`, `ipad-follow`, Claude Code, tmux, Rex, Orca
 - 보지 않음: `lab.swift`와 `world.swift`의 그리기, `briefing`, `squad`, `verify`
 
@@ -27,6 +27,8 @@
 | 상태 | 쓰는 곳 | 재시작 뒤 |
 |---|---|---|
 | `Talk.mode` (명시적) | 메인, engine events, start, watch 스레드 | 사라짐 |
+| `Talk.input` (`voice`, `ptt`), `mic_muted` | set_mic, wake | `mic.json`에 남음 |
+| `Talk.held` (말하기 키를 누르는 중) | press, release, set_mic, stop | 사라짐 |
 | `Talk.engine`, `resting`, `restarts` | start, stop, engine_died | 사라짐 |
 | `Talk.run` (끌 때마다 1 늘어남), `power` 잠금 | toggle, stop, start_engine, engine_died | 사라짐 |
 | `Talk.asked`, `watches`, `pending`, `stopped`, `spoke`, `said_early` (암시적) | watch, reply, heard, written, click | 사라짐 |
@@ -38,6 +40,7 @@
 | 두뇌 화면의 글자 (암시적: `waiting`, `dictating`, `prompt`를 여기서 읽는다) | Claude Code | tmux 서버와 함께 |
 | tmux 소켓 `jarvis`, 세션 `brain` | `jarvis.lock`을 쥔 자비스 하나 | 남음. 다음 `open()`이 지운다 |
 | `~/.local/share/jarvis-tts/jarvis.lock` (flock) | `only_one` | 프로세스가 죽으면 시스템이 푼다 |
+| `Light.broken`, `Monitor.warned` (같은 경고는 10분에 한 번) | show, alarm | 사라짐 |
 | `Desk.now` | Monitor 스레드(look), 클릭 스레드(answer) | 사라짐 |
 | 홀로그램의 `approve` 글과 번호(`Light.ticket`) | `Talk.draw`만 쓴다. 순서는 두뇌의 창, 두뇌의 요청, 다른 에이전트의 창 | 화면만 다시 켜지면 다시 그린다 |
 | `Gate.waiting`, `Gate.licences`, `Gate.held`, `Gate.outcomes` | 훅의 요청, 사용자의 답 | 사라짐. 허가도 함께 없어진다 |
@@ -52,7 +55,7 @@ Time, simple numeric timers, and Rex agent listings are handled locally without 
 
 | 지금 | 사건 | 다음 |
 |---|---|---|
-| `""` | toggle | `waking` |
+| `""` | toggle (시작할 때, 마이크 버튼) | `waking` |
 | `waking` | engine `ready` | `standby` |
 | `standby` | 이름이 든 `heard` | `listening` (이름만) 또는 `thinking` |
 | `standby` | `speech`, `ignored`, `stranger`, 이름 없는 `heard` | `standby` (버린다). 다른 사람이 이름을 불렀으면(`stranger`의 `named`) 구체가 잠깐 어두워진다 |
@@ -63,14 +66,35 @@ Time, simple numeric timers, and Rex agent listings are handled locally without 
 | `hearing`, `speaking` | `ignored`, `stranger`, `quiet` | 답을 기다리면(`pending`) `thinking`, 아니면 `listening`. 다른 목소리면 구체가 잠깐 어두워지고, 못 알아들었으면 "Pardon, boss?"라고 한다 |
 | `listening` | 두뇌가 말을 했지만 일이 남음 (`reply`, `more`) | `thinking`, 다시 지켜본다 |
 | `hearing` | 90초 동안 아무 사건 없음 (`tick`) | `standby` |
-| `listening`, `thinking` | 45초 조용함 (`tick`) | `standby` |
+| `listening`, `thinking` | 45초 조용함 (`tick`) | `standby`. 답을 기다리던 중이면 "답을 받지 못했습니다"를 알림 |
 | `listening`, `hearing`, `thinking`, `speaking` | 클릭 | `standby` |
-| 켜진 모든 상태 | 엔진 종료 | `waking`, 10분에 5번을 넘으면 `""` |
+| 켜진 모든 상태 | 엔진 종료 | `waking`, 10분에 5번을 넘거나 다시 띄우지 못하면 `""` (까닭을 화면에 알림) |
 | 켜진 모든 상태 | toggle | `""`. 시작 중이던 엔진은 뜨지 않는다 |
 | `standby`, `listening` 등 켜진 상태 | 글로 쓴 말 (`typed`) | 말로 한 `heard`와 같다. `(typed)`로 두뇌에 간다 |
 | `""` | 글로 쓴 말 | `""` 그대로. 마이크는 켜지지 않고, 답을 기다리는 동안만 홀로그램이 `thinking`으로 보인다(`look`) |
 | 켜진 모든 상태 | `deaf` 켜짐/풀림 | 그대로. `standby`와 `listening`일 때만 홀로그램이 `deaf`로 보인다 |
 | `""` | 엔진의 모든 사건 | `""` (버린다) |
+
+## 마이크 (`Talk.mode`와 따로)
+
+깨어 있는 것과 듣는 것은 다른 축이다. 엔진에는 `Talk.microphone()`의 값을 시작할 때는 `JARVIS_MICROPHONE`으로, 바뀔 때는 `{"mic": …}`로 알린다. 소리 끄기(`muted`)는 이것과 무관하다.
+
+| 값 | 때 | 엔진 (`bin/converse`) |
+|---|---|---|
+| `open` | 음성 감지, 음소거 아님 | 전처럼 듣는다 |
+| `held` | 눌러서 말하기, 누르는 중 | 말소리 판정 없이 전부 한 차례로 담는다. 말하던 소리는 멈춘다 |
+| `released` | 눌러서 말하기, 뗀 상태 | 장치는 열려 있지만 버린다. 담던 차례는 받아 적는다 (0.3초 미만은 `nothing`) |
+| `closed` | 음소거 | 담던 차례를 버리고, 말이 끝나는 대로 `duplex`를 재생 전용(`JARVIS_NOMIC`)으로 다시 띄운다 |
+
+| 지금 | 사건 | 다음 |
+|---|---|---|
+| `standby`, `listening` (눌러서 말하기) | 키를 누름 | `listening`, 이어서 `speech`로 `hearing` |
+| `hearing` | 키를 뗌 | `hearing` 그대로. 받아 적으면 `thinking` |
+| `hearing` | `nothing` | `pending`이면 `thinking`, 아니면 `listening` |
+| `hearing` | 음소거 | `pending`이면 `thinking`, 아니면 `listening` |
+| `""` | 마이크 버튼, 말하기 키 | `waking` |
+
+받아쓰기(`Brain.dictate`)는 Claude Code가 직접 녹음하므로 `open`일 때만 한다. 눌러서 말하기에서는 Whisper가 받아 적은 글을 보낸다. 쓸 수 있는 마이크가 없으면 엔진은 재생 전용으로 띄워 말은 계속하고, 30초마다 말이 없을 때 마이크를 다시 연다.
 
 ## 승인 요청 (`bin/jarvis_gate.py`)
 
@@ -414,6 +438,54 @@ Orca의 채팅 에이전트는 입력창이 없다. Orca가 줄을 세우므로 
 
 고친 뒤 따로 띄운 Rex에서 진짜 Codex, Claude Code, OpenClaude에게 짧은 일과 3,372자짜리 일을 맡겼다. 여섯 번 모두 도착했고 답도 왔다. Grok은 폴더를 믿느냐고 묻고 있어 보내지 않았다.
 
+따로 띄운 Orca에서도 진짜 Codex와 Claude Code로 쟀다. 시작, 짧은 일, 3,372자짜리 일, 보낸 답이 끊긴 일이 모두 한 번씩 도착했다. 시작한 직후의 Codex에는 "아직 일하는 중"이라 보내지 않은 적이 있고, 쉬게 된 뒤에는 도착했다. 입력창에 사람의 글이 있으면 보내지 않았고 글은 그대로였다. Orca는 그 글을 화면 줄이 아니라 `draft`로 준다.
+
+### 이슈 8. 조용한 실패 (2026-12-30)
+
+원칙: 일이 멈추면 `jarvis.log`에 남기고 화면 자막으로 알린다(`Talk.alarm`, `Monitor.warn`). 같은 문구는 10분에 한 번이다. 시험은 `statemachine_test.py`의 `Silent`(15개)이며, 가짜로 오류를 **강제해** 재현했다. 영향 순이다.
+
+| | 결함 | 고침 |
+|---|---|---|
+| S1 | 두뇌 기록을 읽는 `follow` 스레드가 예상 못 한 줄 하나에 죽는다. 두뇌는 살아 있어 다시 열지 않으므로 그 뒤 답이 모두 사라진다 | 줄마다 모든 예외를 잡고 알린다. 깨진 글자는 바꿔 읽는다 |
+| S2 | 음성 엔진의 말을 받는 `events` 스레드가 `KeyError` 하나에 죽는다. 그 뒤로 듣지 못한다 | 같음 |
+| S3 | `Monitor` 스레드: `ioreg`가 8초를 넘기면 죽어 에이전트 알림, 일정, 승인 카드가 모두 멈춘다 | 대기 시간 계산의 실패를 잡는다 |
+| S4 | 점검 한 단계가 실패하면 뒤 단계를 모두 건너뛴다. 까닭은 3초마다 대화 기록에만 남는다 | 단계별로 따로 돌리고 알린다 |
+| S5 | 답이 끝내 오지 않아도 45초 뒤 말없이 `standby`가 된다 | 알린다 |
+| S6 | 화면 버튼 하나가 실패하면 클릭 스레드가 죽어 모든 버튼이 먹통이 된다 | 누를 때마다 잡고 알린다 |
+| S7 | 죽은 엔진을 다시 띄우지 못하면 `waking`에 영원히 남는다 | 끄고 알린다 |
+| S8 | 두뇌 켜기 실패, 엔진 오류, 반복 종료, 받아쓰기 실패가 기록에만 남는다 | 자막으로도 알린다 |
+| S9 | 홀로그램 실행 파일이 없으면 화면 없이 그대로 돈다 | 한 번 알린다(기록) |
+| S10 | 메모 백업(`keep_notes`, 이번에 추가)이 실패하면 두뇌가 켜지지 않는다 | 알리고 계속 켠다 |
+| S11 | 자비스 목소리가 죽으면 말없이 기본 목소리로 바뀐다 | 알린다 |
+| S12 | Orca를 60초 넘게 못 읽으면 에이전트가 없는 것처럼 보인다 | 알린다 (한 번이라도 읽은 뒤에만) |
+| S13 | 기억 정리가 켜져 있어도 쓰기에 실패하면 말이 없다. 꺼진 기능도 알 수 없다 | 실패를 올려 알린다. 켤 때 꺼진 기능을 대화 기록에 적는다. 켜지는 않았다 |
+| S14 | 죽은 스레드는 로그의 traceback뿐이다 | `threading.excepthook`이 알린다 |
+| S15 | 10분에 5번 넘게 죽으면 launcher가 말없이 그만둔다  | macOS 알림. 시험 없음, 타입 검사만. `bin/jarvis --app`으로 다시 빌드해야 적용 |
+| S16 | 두뇌가 걸어 둔 감시가 만료되거나 재시작에 사라져도 모른다 (**추정**) | `jarvis.md`에 알리고 다시 걸라고 적었다. 효과는 확인하지 않았다 |
+
+#### 답이 오는 길의 모델 (`test/Reply.tla`)
+
+TLA+ 모델이다. TLC로 `test/Reply.tla`를 `test/Reply.cfg`와 함께 돌린다.
+
+`Fixed = FALSE`면 `NoSilentLoss`, `NoDeafThread`, `NoMuteBrain`이 깨진다. 가장 짧은 경로: 묻는다 → 예상 못 한 기록 줄 → 45초 조용함 → 말없이 잃음. `TRUE`면 셋과 `EveryQuestionEnds`가 성립한다(상태 14개). 모델은 고친 코드가 예외를 모두 잡는다고 **가정**하며, 그 가정은 `Silent` 시험이 본다. 여러 질문, 끊고 말하기, 승인은 넣지 않았다.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> Idle
+  Idle --> Waiting: 묻는다
+  Waiting --> Idle: 답이 온다
+  Waiting --> Lost_and_told: 두뇌가 죽고 45초
+  Waiting --> Lost_silently: 읽는 스레드가 죽고 45초 (고치기 전)
+```
+
+#### 남은 것 (고치지 않음)
+
+- `today.json`에 날짜가 없어 어제 일정을 오늘 것처럼 알릴 수 있다(**추정**). 내용이 깨지면 말없이 일정 없음이 된다.
+- 엔진이나 두뇌가 죽지 않고 멈추기만 하면 알아채는 장치가 없다(**추정**).
+- `announced.json` 쓰기 실패는 여전히 말이 없다. 영향은 재시작 뒤 같은 알림이 반복되는 정도다.
+- `watch`가 tmux 오류로 끝나면 알리지만 두뇌의 카드는 남을 수 있다(**추정**).
+
 ## 멱등성
 
 | 동작 | 두 번 하면 | 판정 |
@@ -435,8 +507,7 @@ Orca의 채팅 에이전트는 입력창이 없다. Orca가 줄을 세우므로 
 
 - 받아쓰기 뒤 Claude Code가 `Transcribing` 상태로 오래 있으면 `recording()`이 알아보지 못한다 (문자열만 확인).
 - `take`가 `None`을 준 뒤 받아쓰기가 늦게 스스로 전송되면 같은 말이 두 번 간다.
-- `converse`의 listener 스레드가 예외로 끝나면 프로세스는 살아 있어 다시 켜지지 않는다.
-- 음소거 중에 막힌 에이전트는 `Manners.told`에 남아, 음소거를 풀어도 말로 알리지 않는다.
+- 음소거 중에 막힌 에이전트는 `Manners.waiting`에 말한 것으로 남아, 음소거를 풀어도 말로 알리지 않는다.
 - 두뇌의 질문이 Monitor의 두 점검 사이에 열렸다 닫히면 홀로그램에서 `Desk`의 질문이 지워진 채 남는다.
 - 시스템 프롬프트를 받지 않는 두뇌는 첫 요청에만 페르소나를 받는다. 긴 대화를 줄일 때 페르소나가 사라질 수 있다.
 - 시각, 타이머, 에이전트 목록은 Mac이 바로 답해서 두뇌는 그 대화를 모른다. "방금 그 타이머"라고 하면 못 알아들을 수 있다. 두뇌에게 알릴지는 주인이 정한다.
