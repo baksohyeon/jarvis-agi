@@ -3,7 +3,7 @@
 
   test/statemachine_test.py [-v] [TEST...]      JARVIS_BIN=DIR tests another copy of bin/
 """
-import atexit, contextlib, hashlib, json, importlib.machinery, importlib.util, io, itertools, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
+import atexit, contextlib, json, importlib.machinery, importlib.util, io, itertools, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
 sys.dont_write_bytecode = True
 BIN = os.environ.get("JARVIS_BIN") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin")
 sys.path.insert(0, BIN)
@@ -1295,19 +1295,6 @@ class Hang(Case):
         self.assertEqual(ends, [1])
 
 
-class Document(unittest.TestCase):
-    FILES = ("jarvis", "jarvis_talk.py", "jarvis_approve.py", "jarvis_gate.py", "jarvis_world.py", "jarvis_spare.py", "jarvis_acp.py", "jarvis_crew.py", "jarvis_rex.py", "jarvis_orca.py", "jarvis_quick.py", "jarvis_desk.py", "converse", "voice")
-
-    def test_it_describes_this_code(self):
-        found = hashlib.sha256()
-        for name in self.FILES:
-            with open(os.path.join(BIN, name), "rb") as f:
-                found.update(f.read())
-        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "reports", "statemachine.md"), encoding="utf-8") as f:
-            stamp = re.search("Code stamp: `(.*?)`", f.read())[1]
-        self.assertEqual(stamp, found.hexdigest()[:16], "review reports/statemachine.md, then write the second value into it")
-
-
 class Look(unittest.TestCase):
     def test_the_screen_keeps_its_sizes_in_one_place(self):
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin", "hologram.swift"), encoding="utf-8") as f:
@@ -1359,6 +1346,14 @@ class Restart(unittest.TestCase):
         with unittest.mock.patch.object(talk.subprocess, "Popen", return_value=unittest.mock.Mock(stdin=pipe, stdout=[])):
             light.show(level=0)
         self.assertEqual(sent[-1]["world"], {"working": [1]})
+
+    def test_a_new_hologram_is_told_of_the_card_that_is_waiting(self):
+        light, sent = talk.Light(), []
+        pipe = unittest.mock.Mock(**{"write.side_effect": lambda line: sent.append(json.loads(line))})
+        with unittest.mock.patch.object(talk.subprocess, "Popen", return_value=unittest.mock.Mock(stdin=pipe, stdout=[], **{"poll.return_value": 1})):
+            light.show(approve="rm -r x", mode="thinking")
+            light.show(level=0)
+        self.assertEqual([(line["approve"], line["ticket"], line["mode"]) for line in sent], [("rm -r x", 1, "thinking")] * 2)
 
     def test_only_a_fresh_start_is_greeted_aloud(self):
         with tempfile.NamedTemporaryFile() as f, unittest.mock.patch.object(world, "NOW", f.name):

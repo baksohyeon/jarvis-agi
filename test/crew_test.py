@@ -310,6 +310,16 @@ class Input(unittest.TestCase):
 
 
 class Quiet(Timed):
+    def test_looking_never_starts_rex(self) -> None:
+        sent: List[List[str]] = []
+
+        def answered(command: List[str], *_: Any) -> Any:
+            sent.append(command)
+            return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})
+        with patch.object(crew, "run", answered):
+            jarvis_rex.rex("ls")
+        self.assertIn("--autostart=false", sent[0])
+
     def test_a_host_that_does_not_answer_is_said_and_never_raised(self) -> None:
         def slow(*_: Any, **__: Any) -> Any:
             raise crew.Lost("slow")
