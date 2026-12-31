@@ -17,13 +17,8 @@ Run these on a Mac with Jarvis installed. If you cannot run one, say so in the p
 bin/jarvis --test
 bin/converse --test
 python3 bin/jarvis_gate.py --test
-python3 test/acp_test.py
-python3 test/brain_test.py
-python3 test/crew_test.py
-python3 test/desk_test.py
-python3 test/seal_test.py
 test/types
-~/.local/share/jarvis-tts/bin/python test/statemachine_test.py
+test/run
 ```
 
 - Write code without comments.

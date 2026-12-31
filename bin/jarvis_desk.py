@@ -1,5 +1,6 @@
 import json, os, re, socket, subprocess, sys, threading
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Callable
 
 import jarvis_crew, jarvis_orca, jarvis_rex
@@ -9,6 +10,9 @@ CALLS_IN_A_TURN, LINE_MOST, TIMER_MOST = 12, 100_000, 24 * 60
 NAME = "jarvis"
 ERRANDS = os.path.expanduser("~/.local/share/jarvis-tts/beads")
 WORDS_MOST = 500
+BD_ENV = {"BD_DISABLE_METRICS": "1", "BD_DOLT_LOCAL_ONLY": "1"}
+WHEN = "%Y-%m-%d %H:%M"
+BACKUP_FAILED = "backup-failed"
 CREW = jarvis_crew.Crew((jarvis_rex.Rex(), jarvis_orca.Orca()))
 KINDS: dict[str, tuple[type, ...]] = {"string": (str,), "number": (int, float), "integer": (int,)}
 
@@ -148,18 +152,45 @@ def find_app(name):
     return ""
 
 
+def errand_env(store):
+    return dict(os.environ, BEADS_DIR=os.path.join(store, ".beads"), **BD_ENV)
+
+
+def back_up(store=ERRANDS):
+    try:
+        done = subprocess.run(["bd", "backup", "sync", "--json"], capture_output=True, text=True, env=errand_env(store), stdin=subprocess.DEVNULL, timeout=30)
+        why = " ".join((done.stderr or done.stdout or "bd backup sync failed").split())[:200] if done.returncode else ""
+    except (OSError, subprocess.SubprocessError) as e:
+        why = repr(e)[:200]
+    marker = os.path.join(store, BACKUP_FAILED)
+    try:
+        if why:
+            print("errands not backed up: %s" % why, file=sys.stderr, flush=True)
+            with open(marker, "w", encoding="utf-8") as f:
+                f.write(why + "\n")
+        elif os.path.exists(marker):
+            os.remove(marker)
+    except OSError as e:
+        print("errands backup marker: %r" % e, file=sys.stderr, flush=True)
+    return not why
+
+
+def instant(stamp):
+    return datetime.fromisoformat(re.sub(r"\.\d+", "", stamp).replace("Z", "+00:00")).astimezone()
+
+
 def errand_tools(company, everything, store=ERRANDS):
     label = "told-" + re.sub(r"[^a-z0-9]+", "-", company.lower())
+    scope = () if everything else ("--label", label)
 
     def bd(*args):
-        env = dict(os.environ, BEADS_DIR=os.path.join(store, ".beads"), BD_DISABLE_METRICS="1")
-        done = subprocess.run(["bd", *args, "--json"], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=10)
+        done = subprocess.run(["bd", *args, "--json"], capture_output=True, text=True, env=errand_env(store), stdin=subprocess.DEVNULL, timeout=10)
         if done.returncode:
             raise Refused("the errand store did not take it")
         return json.loads(done.stdout)
 
     def rows():
-        return bd("list", "--limit", "0", *(() if everything else ("--label", label)))
+        return bd("list", "--limit", "0", *scope)
 
     def words(text):
         if not text.strip():
@@ -171,26 +202,82 @@ def errand_tools(company, everything, store=ERRANDS):
             raise Refused("there is no open errand with that id that you may see")
         return number
 
-    def listed():
-        shown = ("id", "title", "notes", "acceptance_criteria") if everything else ("id", "title")
-        return json.dumps([{key: row[key] for key in shown if key in row} for row in rows()], ensure_ascii=False)
+    def moment(text):
+        try:
+            return datetime.strptime(text.strip(), WHEN).astimezone()
+        except ValueError:
+            raise Refused("write the time as YYYY-MM-DD HH:MM, local and 24-hour, such as 2027-01-04 09:30")
 
-    def add(title, next_step, proof):
-        row = bd("create", "--title=" + words(title), "--notes=next: " + words(next_step), "--acceptance=" + words(proof), "--labels=" + label)
-        return "Kept as %s." % row["id"]
+    def timed(row, key, at):
+        row = row[0] if isinstance(row, list) else row
+        if instant(row[key]) != at:
+            raise RuntimeError("the store kept %s for %s" % (row[key], at))
+        return at.strftime(WHEN)
+
+    def wrote(said):
+        return said if back_up(store) else said + " But the backup of the errands failed. Tell the boss."
+
+    def listed():
+        now, out = [row["id"] for row in bd("ready", "--limit", "0", *scope)], []
+        for row in rows():
+            shown = {key: row[key] for key in (("id", "title", "notes", "acceptance_criteria") if everything else ("id", "title")) if key in row}
+            if row.get("due_at"):
+                shown["due"] = instant(row["due_at"]).strftime(WHEN)
+                if instant(row["due_at"]) < datetime.now().astimezone():
+                    shown["overdue"] = True
+            if row["status"] == "in_progress":
+                shown["in_progress"] = True
+            elif row["id"] not in now:
+                until = " until " + instant(row["defer_until"]).strftime(WHEN) if row.get("defer_until") else ""
+                shown["not_now"] = "deferred" + until if row["status"] == "deferred" else "blocked by another errand"
+            out.append(shown)
+        return json.dumps(sorted(out, key=lambda shown: "not_now" in shown), ensure_ascii=False)
+
+    def add(title, next_step, proof, due):
+        at = moment(due) if due.strip() else None
+        row = bd("create", "--title=" + words(title), "--notes=next: " + words(next_step), "--acceptance=" + words(proof), "--labels=" + label,
+                 *(("--due=" + at.isoformat(),) if at else ()))
+        return wrote("Kept as %s%s." % (row["id"], ", due " + timed(row, "due_at", at) if at else ""))
 
     def note(id, next_step):
         bd("update", known(id), "--append-notes=next: " + words(next_step))
-        return "Noted on %s." % id
+        return wrote("Noted on %s." % id)
 
     def close(id, proof):
         bd("close", known(id), "--reason=" + words(proof))
-        return "Closed %s." % id
+        return wrote("Closed %s." % id)
 
+    def due(id, due):
+        if not due.strip():
+            bd("update", known(id), "--due=")
+            return wrote("%s has no deadline now." % id)
+        at = moment(due)
+        return wrote("%s is due %s." % (id, timed(bd("update", known(id), "--due=" + at.isoformat()), "due_at", at)))
+
+    def defer(id, until):
+        if not until.strip():
+            bd("defer", known(id))
+            return wrote("%s is put off until you resume it." % id)
+        at = moment(until)
+        if at <= datetime.now().astimezone():
+            raise Refused("that time has already passed")
+        return wrote("%s is put off until %s." % (id, timed(bd("update", known(id), "--defer=" + at.isoformat()), "defer_until", at)))
+
+    def resume(id):
+        bd("undefer", known(id))
+        return wrote("%s is back among the errands to do now." % id)
+
+    when = " Times are local, written YYYY-MM-DD HH:MM."
     return (
-        Tool("errand_list", "Read the open errands, Jarvis's to-do store for the boss.", {}, listed, asks=False),
-        Tool("errand_add", "Keep something the boss asked for that you cannot finish now.", {"title": "string", "next_step": "string", "proof": "string"}, add, asks=False),
+        Tool("errand_list", "Read the open errands, Jarvis's to-do store for the boss. The ones to do now come first; one with not_now is put off or blocked."
+             " due is the deadline in local time, and overdue means it has passed.", {}, listed, asks=False),
+        Tool("errand_add", "Keep something the boss asked for that you cannot finish now. due is the deadline, or empty when there is none." + when,
+             {"title": "string", "next_step": "string", "proof": "string", "due": "string"}, add, asks=False),
         Tool("errand_note", "Write down the next step of an open errand.", {"id": "string", "next_step": "string"}, note, asks=False),
+        Tool("errand_due", "Set or change the deadline of an errand. An empty due removes it." + when, {"id": "string", "due": "string"}, due, asks=False),
+        Tool("errand_defer", "Put an errand off. It leaves the errands to do now and comes back by itself at until. An empty until puts it off until errand_resume." + when,
+             {"id": "string", "until": "string"}, defer, asks=False),
+        Tool("errand_resume", "Bring an errand that was put off back among the errands to do now.", {"id": "string"}, resume, asks=False),
         Tool("errand_close", "Close an errand, only when you have seen the proof that it is done.", {"id": "string", "proof": "string"}, close, asks=False),
     )
 

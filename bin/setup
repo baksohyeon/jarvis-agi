@@ -88,23 +88,54 @@ snapshot_download(sys.argv[1], revision=sys.argv[2], allow_patterns=sys.argv[3:]
   echo "예비 두뇌를 갖췄습니다. 인터넷이 끊기면 대신 대답합니다"
 }
 STORE=$HOME_TTS/beads
-errand_bd() { BEADS_DIR="$STORE/.beads" BD_DISABLE_METRICS=1 bd "$@"; }
+BACKUP=$HOME_TTS/beads-backup
+errand_bd() { BEADS_DIR="$STORE/.beads" BD_DISABLE_METRICS=1 BD_DOLT_LOCAL_ONLY=1 bd "$@"; }
 errands_there() { errand_bd list --json >/dev/null 2>&1; }
+errands_new() {
+  local said new
+  [[ ! -e $STORE/.beads ]] || die "할 일 저장소를 읽지 못해 그대로 두었습니다: $STORE. 다시 실행해도 같으면 이 폴더의 이름을 바꾸고 실행하세요. 백업에서 되살립니다"
+  new=$(mktemp -d "$STORE.new.XXXXXX")
+  said=$(cd "$new" && env -u BEADS_DIR BD_DISABLE_METRICS=1 BD_DOLT_LOCAL_ONLY=1 bd init --prefix errand --non-interactive --skip-agents --skip-hooks 2>&1) ||
+    die "할 일 저장소를 만들지 못했습니다: $new $said"
+  if [[ -e $BACKUP ]] && ! rmdir "$BACKUP" 2>/dev/null; then
+    said=$(STORE=$new errand_bd backup restore "$BACKUP" --force 2>&1) && STORE=$new errands_there ||
+      die "할 일을 백업에서 되살리지 못했습니다. 백업은 그대로입니다: $BACKUP $said"
+    echo "할 일 저장소가 없어 백업에서 되살렸습니다"
+  fi
+  [[ ! -e $STORE ]] || rmdir "$STORE" 2>/dev/null || mv "$STORE" "$STORE.old-$(date +%Y%m%d-%H%M%S)"
+  mv "$new" "$STORE"
+  errands_there || die "할 일 저장소를 만들지 못했습니다: $STORE"
+}
 errands_store() {
   local old=$HOME_TTS/errands.md line title
-  if ! errands_there; then
-    mkdir -p "$STORE"
-    (cd "$STORE" && env -u BEADS_DIR BD_DISABLE_METRICS=1 bd init --prefix errand --non-interactive --skip-agents --skip-hooks >/dev/null) && errands_there ||
-      die "할 일 저장소를 만들지 못했습니다: $STORE"
-  fi
+  if ! errands_there; then errands_new; fi
   [[ -f $old ]] || return 0
   while IFS= read -r line || [[ -n $line ]]; do
     [[ $line == "- "* ]] || continue
     title=$(cut -s -d'|' -f2 <<<"$line" | sed 's/^ *//; s/ *$//')
-    errand_bd create --title "${title:-${line#- }}" --notes "${line#- }" >/dev/null || die "할 일을 옮기지 못했습니다. $old 는 그대로 있습니다"
+    errand_bd create --title "${title:-${line#- }}" --notes "${line#- }" >/dev/null </dev/null || die "할 일을 옮기지 못했습니다. $old 는 그대로 있습니다"
   done <"$old"
   cat "$old" >>"$old.moved" && rm "$old"
   echo "errands.md의 할 일을 $STORE 로 옮겼습니다. 원래 파일: $old.moved"
+}
+errands_backed() {
+  [[ ! -e $STORE/backup-failed ]] && errand_bd backup status --json 2>/dev/null | python3 -I -c 'import json, os, sys
+backup = json.load(sys.stdin)["dolt"]
+kept = backup.get("backup_url", "")
+sys.exit(not (backup.get("configured") and backup.get("last_sync") and (not kept.startswith("file://") or os.path.isdir(kept[7:]))))' 2>/dev/null
+}
+errands_backup() {
+  local old
+  if ! grep -q '"configured": true' <<<"$(errand_bd backup status --json 2>/dev/null)"; then
+    if [[ -e $BACKUP ]] && ! rmdir "$BACKUP" 2>/dev/null; then
+      old=$BACKUP.old-$(date +%Y%m%d-%H%M%S)
+      mv "$BACKUP" "$old" || die "예전 할 일 백업을 옮기지 못했습니다: $BACKUP"
+      echo "이 저장소의 것이 아닌 할 일 백업을 옮겨 두었습니다: $old"
+    fi
+    errand_bd backup init "$BACKUP" >/dev/null || die "할 일 백업 자리를 만들지 못했습니다: $BACKUP"
+  fi
+  errand_bd backup sync >/dev/null || die "할 일을 백업하지 못했습니다. 백업 자리를 확인하고 다시 실행하세요"
+  rm -f "$STORE/backup-failed"
 }
 bad=0
 ok() { printf '  ok   %s\n' "$1"; }
@@ -120,6 +151,7 @@ check() {
   else has tmux "brew install tmux"; has claude "Claude Code, 직접 연결에 필요. 다른 에이전트는 setup --brain 이름"; fi
   has bd "brew install beads"
   if errands_there; then ok "할 일 저장소"; else no "할 일 저장소 ($HERE/setup 을 실행)"; fi
+  if errands_backed; then ok "할 일 백업"; else no "할 일 백업 ($HERE/setup 을 실행)"; fi
   if xcrun --find swiftc >/dev/null 2>&1; then ok swiftc; else no "swiftc (xcode-select --install)"; fi
   local path sum size url name repo revision files
   while read -r path sum size url; do
@@ -178,6 +210,7 @@ xcrun --find swiftc >/dev/null 2>&1 || die "먼저 설치하세요: xcode-select
 mkdir -p "$HOME_TTS/voices" "$HOME_TTS/voice"
 [[ -z $chosen ]] || "$HERE/brain" "$chosen"
 errands_store
+errands_backup
 
 [[ -x $HOME_TTS/bin/python ]] || uv venv --allow-existing --python 3.12 "$HOME_TTS"
 # shellcheck disable=SC2046

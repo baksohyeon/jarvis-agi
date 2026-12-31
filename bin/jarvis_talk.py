@@ -1,6 +1,6 @@
 import ast, json, os, random, re, shlex, subprocess, sys, tempfile, threading, time, uuid, difflib, unicodedata, shutil
 from typing import NamedTuple
-import jarvis_acp, jarvis_approve, jarvis_gate, jarvis_memory, jarvis_seal, jarvis_spare, jarvis_state
+import jarvis_acp, jarvis_approve, jarvis_desk, jarvis_gate, jarvis_memory, jarvis_seal, jarvis_spare, jarvis_state
 from jarvis_state import Turn
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -33,9 +33,10 @@ SLOW_SECONDS = 3
 MAX_WATCH_FAULTS = 3
 HELPER_SILENT_SECONDS, HELPER_TRAIL_SECONDS = 1800, 10
 BEAT_SECONDS, ERRAND_BEAT_SECONDS = 3 * 3600, 1800
+PERSONA_BYTES = 16000
 PERSONA = os.path.expanduser("~/.local/share/jarvis-tts/persona.md")
 ERRANDS = os.path.expanduser("~/.local/share/jarvis-tts/beads")
-errands_seen = {}
+errands_seen, errands_reading = {}, threading.Lock()
 AWAY_SECONDS = 600
 PERSONA = os.path.expanduser("~/.local/share/jarvis-tts/persona.md")
 LAB = os.path.join(HOME, "bin", "lab")
@@ -94,18 +95,29 @@ def open_question(screen):
     return bool(QUESTION.search(screen)) and not jarvis_approve.ready_for_words(screen)
 
 
-def beat_seconds(errands):
-    # asked on every tick, so bd runs at most once a minute
-    at, seconds = errands_seen.get(errands, (0, BEAT_SECONDS))
-    if time.time() - at > 60:
-        env = dict({k: v for k, v in os.environ.items() if k != "BEADS_DIR"}, BD_DISABLE_METRICS="1")
-        try:
-            out = subprocess.run(["bd", "-C", errands, "list", "--json", "--limit", "1"], capture_output=True, text=True, env=env, timeout=10, check=True).stdout
-            seconds = ERRAND_BEAT_SECONDS if json.loads(out) else BEAT_SECONDS
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            print(f"errands unreadable: {error}", file=sys.stderr, flush=True)
-            seconds = BEAT_SECONDS
+def read_errands(errands):
+    env = dict({k: v for k, v in os.environ.items() if k != "BEADS_DIR"}, **jarvis_desk.BD_ENV)
+
+    def some(*args):
+        return json.loads(subprocess.run(["bd", "-C", errands, *args, "--json", "--limit", "1"], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=10, check=True).stdout)
+
+    seconds = BEAT_SECONDS
+    try:
+        if some("ready") or some("list", "--status", "in_progress"):
+            seconds = ERRAND_BEAT_SECONDS
         errands_seen[errands] = (time.time(), seconds)
+        jarvis_desk.back_up(errands)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"errands unreadable: {error}", file=sys.stderr, flush=True)
+    finally:
+        errands_seen[errands] = (time.time(), seconds)
+        errands_reading.release()
+
+
+def beat_seconds(errands):
+    at, seconds = errands_seen.get(errands, (0, BEAT_SECONDS))
+    if time.time() - at > 60 and errands_reading.acquire(blocking=False):
+        threading.Thread(target=read_errands, args=(errands,), daemon=True).start()
     return seconds
 
 
@@ -288,6 +300,9 @@ class Brain:
             self.on_error("메모 백업에 실패했습니다: %s" % e)
         session = str(uuid.uuid4())
         persona = "".join(open(os.path.join(HOME, f), encoding="utf-8").read() + "\n" for f in ("jarvis.md", "jarvis-notes.md")) + jarvis_memory.recall()
+        size = len(persona.encode())
+        if size > PERSONA_BYTES:
+            self.on_error("인격 글과 메모가 %d바이트로 한도 %d바이트를 넘었습니다. 세션마다 통째로 실리니 jarvis-notes.md를 줄여 주세요" % (size, PERSONA_BYTES))
         with open(os.open(PERSONA, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
             f.write(persona)
         os.chmod(PERSONA, 0o600)
@@ -295,7 +310,7 @@ class Brain:
         env = [x for k in ("REX_BLOCK", "REX_SERVER", "REX_SESSION", "CLAUDECODE", "BEADS_DIR") for x in ("-u", k)]
         own = account()
         env += ["CLAUDE_CONFIG_DIR=" + own] if own else []
-        tmux("new-session", "-d", "-s", "brain", "-x", "220", "-y", "70", "-c", HOME, "env", *env, "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", "BD_DISABLE_METRICS=1", "claude", "--model", "sonnet", "--effort", "low",
+        tmux("new-session", "-d", "-s", "brain", "-x", "220", "-y", "70", "-c", HOME, "env", *env, "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", *("%s=%s" % pair for pair in jarvis_desk.BD_ENV.items()), "claude", "--model", "sonnet", "--effort", "low",
              "--setting-sources", "", "--disallowedTools", "AskUserQuestion", "--permission-mode", "auto", "--settings", SETTINGS, "--mcp-config", BEAR, "--session-id", session, "--append-system-prompt-file", PERSONA)
         self.block, self.recording = "brain", False
         threading.Thread(target=self.follow, args=(os.path.join(sessions(own), session + ".jsonl"), self.block), daemon=True).start()
@@ -459,8 +474,9 @@ class Brain:
         self.halt()
 
     def halt(self):
-        if self.alive() and not self.waiting() and "esc to interrupt" in self.screen():
-            tmux("send-keys", "-t", self.block, "Escape")
+        with self.hands:
+            if self.alive() and not self.waiting() and "esc to interrupt" in self.screen():
+                tmux("send-keys", "-t", self.block, "Escape")
 
     def close(self):
         self.spare.close()
@@ -1893,42 +1909,80 @@ def test_first_start():
 
 
 def test_errands():
-    def facts(store, hook="{}"):
-        out = subprocess.run([os.path.join(HERE, "jarvis-now")], input=hook, capture_output=True, text=True, env=dict(os.environ, JARVIS_ERRANDS=store)).stdout
-        return json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, HOME=home):
+        store = os.path.join(home, "beads")
+        os.mkdir(store)
+        env = dict({k: v for k, v in os.environ.items() if k != "BEADS_DIR"}, **jarvis_desk.BD_ENV)
 
-    with tempfile.TemporaryDirectory() as store:
-        env = {k: v for k, v in os.environ.items() if k != "BEADS_DIR"}
+        def facts(hook="{}"):
+            out = subprocess.run([os.path.join(HERE, "jarvis-now")], input=hook, capture_output=True, text=True, env=dict(os.environ, JARVIS_ERRANDS=store)).stdout
+            return json.loads(out)["hookSpecificOutput"]["additionalContext"]
 
         def bd(*args):
             return subprocess.run(["bd", *args], cwd=store, env=env, capture_output=True, text=True, check=True).stdout
 
-        assert "Open errands: UNREADABLE" in facts(store) and beat_seconds(store) == BEAT_SECONDS
+        def beat():
+            errands_seen.clear()
+            beat_seconds(store)
+            with errands_reading:
+                return errands_seen[store][1]
+
+        assert "Open errands: UNREADABLE" in facts() and beat() == BEAT_SECONDS
         bd("init", "--prefix", "t", "--non-interactive", "--skip-agents", "--skip-hooks")
-        errands_seen.clear()
-        assert beat_seconds(store) == BEAT_SECONDS
-        assert "Open errands: none" in facts(store)
+        assert beat() == BEAT_SECONDS
+        assert "Open errands: none" in facts()
+        assert "Errand backup FAILED" in facts(), "a store that is not backed up is said out loud"
+        bd("backup", "init", os.path.join(home, "kept"))
+        assert beat() == BEAT_SECONDS and "Errand backup" not in facts() and os.listdir(os.path.join(home, "kept")), "the heartbeat read backs the store up"
         bd("create", "--title", '"전화" \\ 확인')
-        errands_seen.clear()
-        assert beat_seconds(store) == ERRAND_BEAT_SECONDS
-        assert "전화  확인" in facts(store)
+        assert beat() == ERRAND_BEAT_SECONDS
+        assert "전화  확인" in facts()
 
         transcript = os.path.join(store, "t.jsonl")
         open(transcript, "w").close()
         hook = json.dumps({"session_id": "s", "transcript_path": transcript})
-        assert "전화" in facts(store, hook)
-        assert "전화" not in facts(store, hook) and "same list" in facts(store, hook), "an unchanged list is named once"
+        assert "전화" in facts(hook)
+        assert "전화" not in facts(hook) and "same list" in facts(hook), "an unchanged list is named once"
         with open(transcript, "w") as f:
             f.write('{"isCompactSummary":true}\n')
-        assert "전화" in facts(store, hook), "a compacted conversation is told again"
-        assert "전화" not in facts(store, hook)
-        assert [("전화" in facts(store, hook)) for _ in range(9)].count(True) == 1, "and again every tenth message"
+        assert "전화" in facts(hook), "a compacted conversation is told again"
+        assert "전화" not in facts(hook)
+        assert [("전화" in facts(hook)) for _ in range(9)].count(True) == 1, "and again every tenth message"
         bd("create", "--title", "새 일")
-        assert "새 일" in facts(store, hook), "a changed list is told at once"
-        assert "새 일" in facts(store, hook.replace('"s"', '"other"')), "another conversation has not heard it"
+        assert "새 일" in facts(hook), "a changed list is told at once"
+        assert "새 일" in facts(hook.replace('"s"', '"other"')), "another conversation has not heard it"
+
+        first, second = (row["id"] for row in json.loads(bd("list", "--json")))
+        bd("defer", first)
+        bd("dep", "add", second, first)
+        said = facts()
+        assert "Open errands: 0 to do now; not to do now: 1 blocked, 1 put off" in said and "none" not in said, "errands that wait are counted, never dropped: " + said
+        assert beat() == BEAT_SECONDS, "nothing to do now, so no errand heartbeat"
+        bd("undefer", first)
+        bd("update", first, "--due", "2020-01-02T09:30:00")
+        soon = time.localtime(time.time() + 3600)
+        bd("create", "--title", "곧", "--due", time.strftime("%Y-%m-%dT%H:%M:%S", soon))
+        said = facts()
+        assert "2 to do now" in said and "OVERDUE since 01-02 09:30" in said and time.strftime("곧 due %m-%d %H:%M", soon) in said and "1 blocked" in said, said
+        assert beat() == ERRAND_BEAT_SECONDS
+
+        for row in json.loads(bd("list", "--json")):
+            bd("defer", row["id"])
+        bd("update", second, "--due", "2020-01-03T09:30:00")
+        said = facts(hook)
+        assert "0 to do now" in said and said.count("OVERDUE since") == 2 and "01-03 09:30 (put off)" in said, "a passed deadline is named even when the errand waits: " + said
+        assert "OVERDUE" not in facts(hook) and beat() == BEAT_SECONDS, "and named once"
+        bd("undefer", first)
+        bd("update", first, "--status", "in_progress")
+        said = facts()
+        assert "1 to do now" in said and "01-02 09:30 (in progress)" in said, "a started errand is still to do: " + said
+        assert beat() == ERRAND_BEAT_SECONDS, "a started errand keeps the errand heartbeat"
 
 
 def test():
+    global ERRANDS
+    ERRANDS = os.path.join(tempfile.gettempdir(), "jarvis-test-has-no-errands")
     test_errands()
     test_first_start()
     test_own_account()

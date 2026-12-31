@@ -428,6 +428,17 @@ class Lifecycle(Case):
                 self.assertTrue(f.read().endswith(long))
             self.assertEqual(os.stat(given).st_mode & 0o777, 0o600)
 
+    def test_a_persona_over_its_budget_is_said_aloud(self):
+        b = self.brain()
+        with unittest.mock.patch.object(talk.jarvis_memory, "recall", lambda: ""), unittest.mock.patch.object(talk, "PERSONA_BYTES", 10 ** 9):
+            b.open()
+            self.assertEqual(self.notes, [])
+        with unittest.mock.patch.object(talk.jarvis_memory, "recall", lambda: "x" * talk.PERSONA_BYTES):
+            b.block = None
+            b.open()
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn(str(talk.PERSONA_BYTES), self.notes[0])
+
     def test_second_jarvis_does_not_start(self):
         jarvis = load("jarvis")
         started = []
@@ -1015,6 +1026,27 @@ class SpareBrain(Case):
         b = self.offline("✻ Working… (esc to interrupt)\n❯ ")
         b.ask("다른 질문")
         self.assertIn("Escape", str(talk.tmux.keys))
+
+    def test_stopping_waits_for_the_hand_on_the_keys(self):
+        b = self.offline("✻ Working… (esc to interrupt)\n❯ ")
+        with b.hands:
+            stopping = threading.Thread(target=b.halt)
+            stopping.start()
+            stopping.join(.2)
+            self.assertNotIn("Escape", str(talk.tmux.keys))
+        stopping.join(5)
+        self.assertIn("Escape", str(talk.tmux.keys))
+
+    def test_a_slow_errand_store_does_not_hold_the_clock(self):
+        go, kept = threading.Event(), []
+        talk.errands_seen.clear()
+        self.addCleanup(talk.errands_seen.clear)
+        slow = types.SimpleNamespace(run=lambda *a, **k: go.wait(5) and types.SimpleNamespace(stdout="[1]"), DEVNULL=None, SubprocessError=subprocess.SubprocessError)
+        with unittest.mock.patch.object(talk, "subprocess", slow), unittest.mock.patch.object(talk.jarvis_desk, "back_up", kept.append):
+            self.assertEqual([talk.beat_seconds("x"), talk.beat_seconds("x"), kept], [talk.BEAT_SECONDS, talk.BEAT_SECONDS, []])
+            go.set()
+            with talk.errands_reading:
+                self.assertEqual((kept, talk.errands_seen["x"][1]), (["x"], talk.ERRAND_BEAT_SECONDS))
 
     def test_the_last_answer_ends_the_waiting(self):
         b = self.offline()

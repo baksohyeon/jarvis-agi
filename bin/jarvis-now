@@ -3,38 +3,75 @@ input=$(cat)
 store=${JARVIS_ERRANDS:-$HOME/.local/share/jarvis-tts/beads}
 battery=$(pmset -g batt | sed -n 's/.*[^0-9]\([0-9]*%\); \([a-zA-Z ]*\);.*/\1 \2/p' | head -1)
 disk=$(df -H / | awk 'NR == 2 { print $4 "B" }')
-# Every open errand by name, from Jarvis's own beads store. A failure is said out loud, never read as "none".
-errands=$(env -u BEADS_DIR BD_DISABLE_METRICS=1 bd -C "$store" list --json --limit 0 2>/dev/null | HOOK="$input" python3 -I -c '
-import json, os, sys
+errands=$(env -u BEADS_DIR BD_DISABLE_METRICS=1 BD_DOLT_LOCAL_ONLY=1 HOOK="$input" python3 -I -c '
+import calendar, json, os, subprocess, sys, time
+
+
+until = time.monotonic() + 2
+
+
+def bd(*args):
+    return json.loads(subprocess.run(["bd", "-C", sys.argv[1], *args, "--json", "--limit", "0"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=max(until - time.monotonic(), 0.05), check=True).stdout)
+
+
+def due(row):
+    return calendar.timegm(time.strptime(row["due_at"].split(".")[0].rstrip("Z"), "%Y-%m-%dT%H:%M:%S")) if row.get("due_at") else None
+
+
+def late(row):
+    return bool(row.get("due_at")) and due(row) < time.time()
+
+
+def kind(row):
+    return {"deferred": "put off", "in_progress": "in progress"}.get(row["status"], "blocked")
+
+
+def named(row, waits=False):
+    said = row["id"] + " " + row["title"][:40]
+    if row.get("due_at"):
+        said += (" OVERDUE since " if late(row) else " due ") + time.strftime("%m-%d %H:%M", time.localtime(due(row)))
+    return said + (" (" + kind(row) + ")" if waits or row["status"] == "in_progress" else "")
+
+
 try:
-    rows = json.load(sys.stdin)
-except ValueError:
+    now = bd("ready")
+    rest, unread = [], ""
+    try:
+        others = [row for row in bd("list") if row["id"] not in {row["id"] for row in now}]
+        now += [row for row in others if row["status"] == "in_progress"]
+        rest = [row for row in others if row["status"] != "in_progress"]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        unread = "; the ones in progress, put off or blocked could not be read this time"
+except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
     print("UNREADABLE (bd failed)")
 else:
-    if rows:
-        full = f"{len(rows)} (bd show ID for details): " + "; ".join(r["id"] + " " + r["title"][:40] for r in rows)
-        # A conversation keeps what it was told, so an unchanged list is named once, again after a compaction
-        # and every tenth message. Any doubt prints it in full.
+    if now or rest or unread:
+        kinds = [kind(row) for row in rest]
+        later = "; not to do now: " + ", ".join("%d %s" % (kinds.count(k), k) for k in sorted(set(kinds))) + " (bd list shows them)" if rest else unread
+        missed = [named(row, True) for row in rest if late(row)]
+        head = "%d to do now" % len(now)
+        full = head + (" (bd show ID for details): " + "; ".join(named(row) for row in now) if now else "") + later + ("; past their deadline all the same: " + "; ".join(missed) if missed else "")
         try:
             hook = json.loads(os.environ["HOOK"])
             with open(hook["transcript_path"], "rb") as f:
                 told = [hook["session_id"], sum(b"\"isCompactSummary\":true" in line for line in f), full]
             try:
-                with open(sys.argv[1]) as f:
+                with open(sys.argv[2]) as f:
                     last = json.load(f)
             except (OSError, ValueError):
                 last = {}
             quiet = last["quiet"] + 1 if last.get("told") == told and last["quiet"] < 9 else 0
-            with open(sys.argv[1], "w") as f:
+            with open(sys.argv[2], "w") as f:
                 json.dump({"told": told, "quiet": quiet}, f)
-            if quiet:
-                full = f"{len(rows)}, the same list as given earlier in this conversation"
+            if quiet and (now or missed):
+                full = head + ", the same list as given earlier in this conversation" + later
         except (OSError, ValueError, KeyError, TypeError):
             pass
         print(full)
     else:
         print("none")
-' "$store.said" | tr -d '"\\\000-\037')
+' "$store" "$store.said" 2>/dev/null | tr -d '"\\\000-\037')
+[ -e "$store/backup-failed" ] && errands="${errands:-UNREADABLE} Errand backup FAILED: tell the boss once to run bin/setup"
 facts=$(tr -d '"\\\n\t' < "$HOME/.local/share/jarvis-tts/now.txt" 2>/dev/null)
 printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Facts now: %s. Battery %s. Free disk %s. %s Open errands: %s"}}\n' \
   "$(LC_ALL=C date '+%A %Y-%m-%d %H:%M')" "$battery" "$disk" "$facts" "${errands:-UNREADABLE}"

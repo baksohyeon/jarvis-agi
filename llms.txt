@@ -76,6 +76,10 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - Every brain records and reads errands. A directly connected agent runs `bd` itself. An agent from `brains.json` stays sealed and uses Jarvis's errand tools. Without `--share-notes` it reads back only the titles of errands recorded by its own company; with it, all open errands and their notes. The spare brain uses the same tools on this Mac.
 - Only a directly connected agent carries on with errands by itself. Sealed brains act on them when the user speaks to them.
 - Jarvis turns off `bd`'s anonymous usage metrics for its own calls. The user's own `bd` settings are not changed.
+- Jarvis's `bd` calls send nothing off the Mac. The titles and notes of errands that a brain reads do go to that brain's provider, unless it runs on this Mac.
+- `bin/setup` prepares a backup in `~/.local/share/jarvis-tts/beads-backup` and stops with an error if it cannot. Jarvis backs the store up again after each change made with its tools and once a minute while it is idle. A failed backup is told to the brain and shown by `bin/setup --check`. The backup is on the same disk: it protects against a damaged store, not against a lost Mac.
+- To restore, ask the user, rename `~/.local/share/jarvis-tts/beads` if it exists and run `bin/setup`. With no store there, it makes one and fills it from the backup. If that fails it stops and leaves the backup as it was. Do not run `bd init` in the store yourself: `bin/setup` then takes it for a new store and moves the old backup aside to `beads-backup.old-DATE`.
+- To restore from another backup folder, run `bin/setup` first, because `bd backup restore` needs a store that is already initialised: `BEADS_DIR=~/.local/share/jarvis-tts/beads/.beads bd backup restore FOLDER --force`. This overwrites the store and makes FOLDER its backup destination, so set it back with `BEADS_DIR=~/.local/share/jarvis-tts/beads/.beads bd backup init ~/.local/share/jarvis-tts/beads-backup`.
 
 ## Problems
 
@@ -88,5 +92,5 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 ## Changing the code
 
 - Write code without comments.
-- Run `bin/jarvis --test`, `bin/converse --test`, `python3 bin/jarvis_gate.py --test`, `test/types` and `~/.local/share/jarvis-tts/bin/python test/statemachine_test.py`.
+- Run `bin/jarvis --test`, `bin/converse --test`, `python3 bin/jarvis_gate.py --test`, `test/types` and `test/run`.
 - `reports/statemachine.md` describes the states. Its fingerprint must match the code, and a test checks that.

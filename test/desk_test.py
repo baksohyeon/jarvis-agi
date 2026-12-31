@@ -1,4 +1,4 @@
-import json, os, subprocess, sys, tempfile, threading, time, unittest
+import calendar, json, os, re, subprocess, sys, tempfile, threading, time, unittest
 from unittest.mock import patch
 
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
@@ -88,24 +88,214 @@ class AtTheDesk(unittest.TestCase):
 
 
 class Errands(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.store, self.kept = os.path.join(self.home.name, "beads"), os.path.join(self.home.name, "kept")
+        os.mkdir(self.store)
+        self.env = dict({k: v for k, v in os.environ.items() if k != "BEADS_DIR"}, HOME=self.home.name, **desk.BD_ENV)
+        self.bd("init", "--prefix", "t", "--non-interactive", "--skip-agents", "--skip-hooks")
+        self.bd("backup", "init", self.kept)
+        patched = patch.dict(os.environ, HOME=self.home.name)
+        patched.start()
+        self.addCleanup(self.home.cleanup)
+        self.addCleanup(patched.stop)
+
+    def bd(self, *args):
+        return subprocess.run(["bd", *args], cwd=self.store, env=self.env, capture_output=True, text=True, check=True).stdout
+
+    def tools(self, company="Two", everything=True):
+        return {t.name: t.run for t in desk.errand_tools(company, everything, self.store)}
+
     def test_every_company_writes_and_reads_and_sees_the_rest_only_when_shared(self):
-        with tempfile.TemporaryDirectory() as home:
-            store = os.path.join(home, "beads")
-            os.mkdir(store)
-            env = dict({k: v for k, v in os.environ.items() if k != "BEADS_DIR"}, HOME=home, BD_DISABLE_METRICS="1")
-            subprocess.run(["bd", "init", "--prefix", "t", "--non-interactive", "--skip-agents", "--skip-hooks"], cwd=store, env=env, capture_output=True, check=True)
-            with patch.dict(os.environ, HOME=home):
-                one, other, shared = ({t.name: t.run for t in desk.errand_tools(company, everything, store)} for company, everything in (("One Co", False), ("Two", False), ("Two", True)))
-                one["errand_add"]("--call", "ring at nine", "they answered")
-                number = json.loads(one["errand_list"]())[0]["id"]
-                self.assertEqual(json.loads(one["errand_list"]()), [{"id": number, "title": "--call"}])
-                self.assertEqual(json.loads(other["errand_list"]()), [])
-                for act in ("errand_note", "errand_close"):
-                    self.assertRaises(desk.Refused, other[act], number, "x")
-                shared["errand_note"](number, "try again")
-                self.assertIn("try again", shared["errand_list"]())
-                one["errand_close"](number, "answered")
-                self.assertEqual(json.loads(shared["errand_list"]()), [])
+        one, other, shared = self.tools("One Co", False), self.tools("Two", False), self.tools()
+        one["errand_add"]("--call", "ring at nine", "they answered", "")
+        number = json.loads(one["errand_list"]())[0]["id"]
+        self.assertEqual(json.loads(one["errand_list"]()), [{"id": number, "title": "--call"}])
+        self.assertEqual(json.loads(other["errand_list"]()), [])
+        for act in ("errand_note", "errand_close", "errand_due", "errand_defer"):
+            self.assertRaises(desk.Refused, other[act], number, "x")
+        self.assertRaises(desk.Refused, other["errand_resume"], number)
+        shared["errand_note"](number, "try again")
+        self.assertIn("try again", shared["errand_list"]())
+        one["errand_defer"](number, "")
+        self.assertEqual(json.loads(other["errand_list"]()), [], "another company does not learn that something waits")
+        one["errand_close"](number, "answered")
+        self.assertEqual(json.loads(shared["errand_list"]()), [])
+
+    def test_an_errand_put_off_or_blocked_leaves_the_ones_to_do_now_and_stays_in_sight(self):
+        mine = self.tools()
+        first, second, third = (mine["errand_add"](title, "start", "done", "").split()[2].rstrip(".") for title in ("first", "second", "third"))
+        later = time.strftime(desk.WHEN, time.localtime(time.time() + 86400))
+        self.assertIn(later, mine["errand_defer"](first, later))
+        self.bd("dep", "add", second, third)
+        listed = [(row["title"], row.get("not_now")) for row in json.loads(mine["errand_list"]())]
+        self.assertEqual((listed[0], sorted(listed[1:])), (("third", None), [("first", "deferred until " + later), ("second", "blocked by another errand")]))
+        mine["errand_defer"](third, "")
+        self.assertEqual([row.get("not_now") for row in json.loads(mine["errand_list"]())].count(None), 0)
+        mine["errand_resume"](first)
+        mine["errand_resume"](third)
+        mine["errand_close"](third, "seen")
+        self.assertEqual([row.get("not_now") for row in json.loads(mine["errand_list"]())], [None, None])
+        self.assertRaises(desk.Refused, mine["errand_defer"], first, "2020-01-01 09:00")
+
+    def test_a_deadline_is_kept_to_the_minute_it_was_given_for(self):
+        mine, coming = self.tools(), time.strftime(desk.WHEN, time.localtime(time.time() + 5 * 86400))
+        self.assertIn("due " + coming, mine["errand_add"]("report", "draft", "sent", coming))
+        row = json.loads(mine["errand_list"]())[0]
+        self.assertEqual((row["due"], "overdue" in row), (coming, False))
+        stored = json.loads(self.bd("list", "--json"))[0]["due_at"]
+        self.assertEqual(time.strftime(desk.WHEN, time.localtime(calendar.timegm(time.strptime(stored, "%Y-%m-%dT%H:%M:%SZ")))), coming)
+        mine["errand_due"](row["id"], "2020-01-02 09:30")
+        self.assertEqual([(r["due"], r["overdue"]) for r in json.loads(mine["errand_list"]())], [("2020-01-02 09:30", True)])
+        self.assertIn("no deadline", mine["errand_due"](row["id"], ""))
+        self.assertNotIn("due", json.loads(mine["errand_list"]())[0])
+        for wrong in ("tomorrow", coming[:10], coming.replace(" ", "T"), coming[11:], "2027-13-04 09:30"):
+            self.assertRaises(desk.Refused, mine["errand_due"], row["id"], wrong)
+            self.assertRaises(desk.Refused, mine["errand_add"], "x", "y", "z", wrong)
+        self.assertEqual(len(json.loads(mine["errand_list"]())), 1, "a refused time keeps nothing")
+
+    def test_the_store_itself_misreads_a_time_without_seconds(self):
+        coming = time.strftime(desk.WHEN, time.localtime(time.time() + 5 * 86400))
+        row = json.loads(self.bd("create", "--title", "x", "--due", coming, "--json"))
+        self.assertNotEqual(desk.instant(row["due_at"]).strftime(desk.WHEN), coming, "bd reads it right now: the strict format may be relaxed")
+
+    def test_every_write_is_backed_up_and_a_failed_backup_is_said(self):
+        mine, marker = self.tools(), os.path.join(self.store, desk.BACKUP_FAILED)
+        self.assertNotIn("backup", mine["errand_add"]("keep me", "start", "done", ""))
+        self.bd("backup", "remove")
+        self.assertIn("backup of the errands failed", mine["errand_note"](json.loads(mine["errand_list"]())[0]["id"], "again"))
+        self.assertTrue(os.path.exists(marker))
+        self.bd("backup", "init", self.kept)
+        self.assertTrue(desk.back_up(self.store))
+        self.assertFalse(os.path.exists(marker))
+
+    def test_a_started_errand_is_still_one_to_do(self):
+        mine = self.tools()
+        number = mine["errand_add"]("started", "go on", "done", "").split()[2].rstrip(".")
+        self.bd("update", number, "--status", "in_progress")
+        row = json.loads(mine["errand_list"]())[0]
+        self.assertEqual((row.get("in_progress"), "not_now" in row), (True, False))
+        self.bd("update", number, "--defer", "2099-01-01T09:00:00")
+        self.assertIn("deferred until 2099", json.loads(mine["errand_list"]())[0]["not_now"])
+
+    def test_a_slow_store_does_not_cost_the_facts(self):
+        fake = os.path.join(self.home.name, "slow")
+        os.mkdir(fake)
+        row = '[{"id":"t-1","title":"ring","status":"open"}]'
+        for case, said in (("*) exec sleep 9;;", "UNREADABLE"), ("*ready*) sleep 1; echo '%s';; *) exec sleep 9;;" % row, "1 to do now (bd show ID for details): t-1 ring; the ones in progress, put off or blocked could not be read")):
+            with open(os.path.join(fake, "bd"), "w") as f:
+                f.write('#!/bin/sh\ncase "$*" in %s esac\n' % case)
+            os.chmod(os.path.join(fake, "bd"), 0o755)
+            began = time.monotonic()
+            with patch.dict(os.environ, PATH=fake + ":" + os.environ["PATH"], JARVIS_ERRANDS=self.store):
+                out = subprocess.run([os.path.join(BIN, "jarvis-now")], input="{}", capture_output=True, text=True).stdout
+            self.assertLess(time.monotonic() - began, 2.8)
+            self.assertIn(said, json.loads(out)["hookSpecificOutput"]["additionalContext"])
+
+    def test_every_call_to_the_store_is_local_only_and_unmetered(self):
+        seen = os.path.join(self.home.name, "seen")
+        fake = os.path.join(self.home.name, "fake")
+        os.mkdir(fake)
+        with open(os.path.join(fake, "bd"), "w") as f:
+            f.write('#!/bin/sh\necho "$BD_DOLT_LOCAL_ONLY$BD_DISABLE_METRICS $*" >> "%s"\necho "[]"\n' % seen)
+        os.chmod(os.path.join(fake, "bd"), 0o755)
+        with patch.dict(os.environ, PATH=fake + ":" + os.environ["PATH"], JARVIS_ERRANDS=self.store):
+            json.loads(self.tools()["errand_list"]())
+            desk.back_up(self.store)
+            subprocess.run([os.path.join(BIN, "jarvis-now")], input="{}", capture_output=True, text=True, check=True)
+        with open(seen) as f:
+            calls = f.read().splitlines()
+        self.assertEqual(len(calls), 5)
+        self.assertEqual([call for call in calls if not call.startswith("11 ")], [])
+        with open(os.path.join(BIN, "setup")) as f:
+            bare = [line for line in f if re.search(r"(^|[ (|]) *bd [a-z-]", line) and "errand_bd()" not in line and "BD_DOLT_LOCAL_ONLY=1" not in line]
+        self.assertEqual(bare, [])
+
+
+class SettingUpTheErrands(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        self.folder = os.path.join(self.home.name, ".local/share/jarvis-tts")
+        os.makedirs(self.folder)
+        self.store, self.kept = os.path.join(self.folder, "beads"), os.path.join(self.folder, "beads-backup")
+        self.env = dict({k: v for k, v in os.environ.items() if k != "BEADS_DIR"}, HOME=self.home.name, **desk.BD_ENV)
+        with open(os.path.join(BIN, "setup")) as f:
+            text = f.read()
+        self.steps = text[text.index("\nSTORE="):text.index("\nok()")] + "\n" + re.search(r"(?m)^die\(\).*$", text)[0]
+
+    def setup(self):
+        script = "set -euo pipefail\nHERE=bin\nHOME_TTS=$HOME/.local/share/jarvis-tts\n" + self.steps + "\nerrands_store\nerrands_backup\n"
+        return subprocess.run(["/bin/bash", "-c", script], env=self.env, cwd=self.home.name, capture_output=True, text=True)
+
+    def bd(self, *args):
+        return subprocess.run(["bd", *args], env=dict(self.env, BEADS_DIR=os.path.join(self.store, ".beads")), cwd=self.home.name, capture_output=True, text=True, check=True).stdout
+
+    def titles(self):
+        return [row["title"] for row in json.loads(self.bd("list", "--json"))]
+
+    def test_a_lost_store_comes_back_from_the_backup(self):
+        self.assertEqual(self.setup().returncode, 0)
+        self.bd("create", "--title", "keep me")
+        self.assertTrue(desk.back_up(self.store))
+        os.rename(self.store, self.store + ".lost")
+        done = self.setup()
+        self.assertEqual((done.returncode, self.titles()), (0, ["keep me"]), done.stderr)
+        self.bd("create", "--title", "after")
+        self.assertEqual((self.setup().returncode, sorted(self.titles())), (0, ["after", "keep me"]))
+        os.rename(self.store, self.store + ".lost2")
+        self.setup()
+        self.assertEqual(sorted(self.titles()), ["after", "keep me"], "the restored store is backed up in turn")
+
+    def test_a_backup_is_never_written_over_by_a_store_it_does_not_belong_to(self):
+        self.setup()
+        self.bd("create", "--title", "keep me")
+        self.assertTrue(desk.back_up(self.store))
+        os.rename(self.store, self.store + ".lost")
+        os.mkdir(self.store)
+        subprocess.run(["bd", "init", "--prefix", "errand", "--non-interactive", "--skip-agents", "--skip-hooks"], env=self.env, cwd=self.store, capture_output=True, check=True)
+        self.assertEqual(self.setup().returncode, 0)
+        aside = [name for name in os.listdir(self.folder) if name.startswith("beads-backup.old-")]
+        self.assertEqual((len(aside), self.titles()), (1, []))
+        self.bd("backup", "restore", os.path.join(self.folder, aside[0]), "--force")
+        self.assertEqual(self.titles(), ["keep me"])
+
+    def test_a_store_or_backup_that_cannot_be_read_is_left_alone(self):
+        self.setup()
+        self.bd("create", "--title", "keep me")
+        self.assertTrue(desk.back_up(self.store))
+        data = os.path.join(self.store, ".beads", "embeddeddolt")
+        os.rename(data, data + ".gone")
+        self.assertEqual((self.setup().returncode, os.path.exists(data)), (1, False), "no empty store is made in its place")
+        os.rename(self.store, self.store + ".lost")
+        manifest = os.path.join(self.kept, "manifest")
+        os.rename(manifest, manifest + ".gone")
+        for _ in range(2):
+            self.assertEqual((self.setup().returncode, os.path.exists(self.store)), (1, False), "a failed restore leaves no empty store to back up next time")
+        os.rename(manifest + ".gone", manifest)
+        self.assertEqual((self.setup().returncode, self.titles()), (0, ["keep me"]))
+
+    def test_an_older_errands_file_is_moved_in_once_and_joins_a_restored_store(self):
+        old, lines = os.path.join(self.folder, "errands.md"), "# Errands\n- 2026-01-02 | ring the bank | open\n- water the plants"
+        with open(old, "w") as f:
+            f.write(lines)
+        done = self.setup()
+        self.assertEqual((done.returncode, sorted(self.titles())), (0, ["ring the bank", "water the plants"]), done.stderr)
+        with open(old + ".moved") as f:
+            self.assertEqual((f.read(), os.path.exists(old)), (lines, False))
+        self.assertEqual((self.setup().returncode, len(self.titles())), (0, 2))
+        os.rename(self.store, self.store + ".lost")
+        with open(old, "w") as f:
+            f.write("- late one\n")
+        self.assertEqual((self.setup().returncode, sorted(self.titles())), (0, ["late one", "ring the bank", "water the plants"]))
+
+    def test_an_older_errands_file_waits_while_the_store_cannot_be_read(self):
+        self.setup()
+        data, old = os.path.join(self.store, ".beads", "embeddeddolt"), os.path.join(self.folder, "errands.md")
+        os.rename(data, data + ".gone")
+        with open(old, "w") as f:
+            f.write("- keep me\n")
+        self.assertEqual((self.setup().returncode, os.path.exists(old), os.path.exists(old + ".moved")), (1, True, False))
 
 
 class ThroughTheSeal(unittest.TestCase):

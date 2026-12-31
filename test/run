@@ -1,0 +1,13 @@
+#!/bin/bash
+set -uo pipefail
+cd "$(dirname "$0")/.."
+python=$HOME/.local/share/jarvis-tts/bin/python
+[[ -x $python ]] || { echo "test/run: $python is missing. Run bin/setup first." >&2; exit 2; }
+failed=()
+for file in test/*_test.py test/statemachine_orders.py; do
+  echo "== $file"
+  out=$("$python" -B -W ignore "$file" 2>&1) || { failed+=("$file"); tail -30 <<<"$out"; continue; }
+  tail -3 <<<"$out"
+done
+((${#failed[@]} == 0)) || { echo "FAILED: ${failed[*]}" >&2; exit 1; }
+echo "ALL PASSED"
