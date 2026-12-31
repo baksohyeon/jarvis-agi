@@ -81,6 +81,14 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - To restore, ask the user, rename `~/.local/share/jarvis-tts/beads` if it exists and run `bin/setup`. With no store there, it makes one and fills it from the backup. If that fails it stops and leaves the backup as it was. Do not run `bd init` in the store yourself: `bin/setup` then takes it for a new store and moves the old backup aside to `beads-backup.old-DATE`.
 - To restore from another backup folder, run `bin/setup` first, because `bd backup restore` needs a store that is already initialised: `BEADS_DIR=~/.local/share/jarvis-tts/beads/.beads bd backup restore FOLDER --force`. This overwrites the store and makes FOLDER its backup destination, so set it back with `BEADS_DIR=~/.local/share/jarvis-tts/beads/.beads bd backup init ~/.local/share/jarvis-tts/beads-backup`.
 
+## Memories
+
+A fact that can change (a terminal id, a connector's state, which workspace) is a keyed memory in the same store, so a new value replaces the old one and the errand backup covers it. Standing rules and tastes stay in `jarvis-notes.md`.
+
+- Code reads every memory into the brain's instructions at the start of a session, and again after the directly connected brain compacts its conversation. The spare brain gets them with every question. If the read fails, the owner is told on the screen and the brain is told to say so.
+- The directly connected brain writes with `bd remember --key=KEY "..."`. Spare brains, and sealed ones chosen with `--share-notes`, use memory_set, memory_list and memory_forget. A sealed brain without `--share-notes` neither gets the memories nor has these tools.
+- `bin/jarvis-facts` prints what a brain is given. `bin/jarvis-facts move KEY "words"` moves the one line of `jarvis-notes.md` that holds those words into a memory, after keeping a copy of the file in `~/.local/share/jarvis-tts/notes-backup`.
+
 ## Problems
 
 - What is missing: `bin/setup --check`

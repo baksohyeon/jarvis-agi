@@ -1,4 +1,4 @@
-import calendar, json, os, re, subprocess, sys, tempfile, threading, time, unittest
+import calendar, json, os, re, shutil, subprocess, sys, tempfile, threading, time, unittest
 from unittest.mock import patch
 
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
@@ -178,6 +178,52 @@ class Errands(unittest.TestCase):
         self.bd("update", number, "--defer", "2099-01-01T09:00:00")
         self.assertIn("deferred until 2099", json.loads(mine["errand_list"]())[0]["not_now"])
 
+    def test_a_new_value_replaces_the_old_one_and_reads_back(self):
+        mine, wrong = self.tools(), []
+        self.assertIn("none yet", desk.recalled(wrong.append, self.store))
+        mine["memory_set"]("orca-terminal", "term_old")
+        self.assertNotIn("backup", mine["memory_set"]("orca-terminal", "--term new\n한글"))
+        self.assertEqual(json.loads(mine["memory_list"]()), {"orca-terminal": "--term new 한글"})
+        said = desk.recalled(wrong.append, self.store)
+        self.assertTrue(said.endswith("- orca-terminal: --term new 한글\n") and "term_old" not in said, said)
+        for key, text in (("Orca", "x"), ("schema_version", "x"), ("--force", "x"), ("a", " "), ("a", "x" * (desk.WORDS_MOST + 1))):
+            self.assertRaises(desk.Refused, mine["memory_set"], key, text)
+        mine["memory_forget"]("orca-terminal")
+        self.assertRaises(desk.Refused, mine["memory_forget"], "orca-terminal")
+        self.assertEqual((desk.memories(self.store), wrong), ({}, []))
+        self.assertFalse([name for name in self.tools("Other", False) if name.startswith("memory")], "a brain the boss does not share with has no memories")
+
+    def test_memories_that_cannot_be_read_are_never_taken_for_none(self):
+        wrong = []
+        os.rename(os.path.join(self.store, ".beads", "embeddeddolt"), os.path.join(self.store, "gone"))
+        said = desk.recalled(wrong.append, self.store)
+        self.assertTrue("COULD NOT BE READ" in said and "none yet" not in said, said)
+        self.assertEqual(len(wrong), 1)
+
+    def test_a_note_moves_into_a_memory_once_and_leaves_a_copy(self):
+        data = os.path.join(self.home.name, ".local/share/jarvis-tts")
+        os.makedirs(data)
+        os.rename(self.store, os.path.join(data, "beads"))
+        here = os.path.join(self.home.name, "rex")
+        shutil.copytree(BIN, os.path.join(here, "bin"), ignore=lambda folder, names: [n for n in names if not n.startswith("jarvis") or n == "__pycache__"])
+        notes, before = os.path.join(here, "jarvis-notes.md"), "# Notes\n- likes tea\n- Orca terminal is term_1\n- likes rain\n"
+        with open(notes, "w") as f:
+            f.write(before)
+
+        def run(*args):
+            return subprocess.run([os.path.join(here, "bin", "jarvis-facts"), *args], env=self.env, capture_output=True, text=True)
+        self.assertTrue(run("move", "tastes", "likes").returncode, "two lines hold the word")
+        self.assertTrue(run("move", "tastes", "").returncode)
+        done = run("move", "orca-terminal", "term_1")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertTrue(run("move", "orca-terminal", "likes tea").returncode, "a memory is never written over by a move")
+        with open(notes) as f:
+            self.assertEqual(f.read(), "# Notes\n- likes tea\n- likes rain\n")
+        kept = os.path.join(data, "notes-backup")
+        with open(os.path.join(kept, os.listdir(kept)[0])) as f:
+            self.assertEqual((len(os.listdir(kept)), f.read()), (1, before))
+        self.assertIn("- orca-terminal: Orca terminal is term_1\n", run().stdout)
+
     def test_a_slow_store_does_not_cost_the_facts(self):
         fake = os.path.join(self.home.name, "slow")
         os.mkdir(fake)
@@ -202,10 +248,11 @@ class Errands(unittest.TestCase):
         with patch.dict(os.environ, PATH=fake + ":" + os.environ["PATH"], JARVIS_ERRANDS=self.store):
             json.loads(self.tools()["errand_list"]())
             desk.back_up(self.store)
+            desk.recalled(print, self.store)
             subprocess.run([os.path.join(BIN, "jarvis-now")], input="{}", capture_output=True, text=True, check=True)
         with open(seen) as f:
             calls = f.read().splitlines()
-        self.assertEqual(len(calls), 5)
+        self.assertEqual(len(calls), 6)
         self.assertEqual([call for call in calls if not call.startswith("11 ")], [])
         with open(os.path.join(BIN, "setup")) as f:
             bare = [line for line in f if re.search(r"(^|[ (|]) *bd [a-z-]", line) and "errand_bd()" not in line and "BD_DOLT_LOCAL_ONLY=1" not in line]
@@ -237,10 +284,11 @@ class SettingUpTheErrands(unittest.TestCase):
     def test_a_lost_store_comes_back_from_the_backup(self):
         self.assertEqual(self.setup().returncode, 0)
         self.bd("create", "--title", "keep me")
+        desk.remember("orca-terminal", "term_1", self.store)
         self.assertTrue(desk.back_up(self.store))
         os.rename(self.store, self.store + ".lost")
         done = self.setup()
-        self.assertEqual((done.returncode, self.titles()), (0, ["keep me"]), done.stderr)
+        self.assertEqual((done.returncode, self.titles(), desk.memories(self.store)), (0, ["keep me"], {"orca-terminal": "term_1"}), done.stderr)
         self.bd("create", "--title", "after")
         self.assertEqual((self.setup().returncode, sorted(self.titles())), (0, ["after", "keep me"]))
         os.rename(self.store, self.store + ".lost2")

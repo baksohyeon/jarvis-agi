@@ -109,6 +109,18 @@ class Talking(unittest.TestCase):
         self.mind = acp.Mind(lambda text: self.said.append((text, self.mind.more)), self.wrong.append, self.bridges.append, self.asked.append,
                              room=lambda: OpenRoom(self.folder.name), log=os.devnull, ban=self.ban)
 
+        read = unittest.mock.patch.object(acp.jarvis_desk, "memories", lambda store=None: {"orca-terminal": "term_new"})
+        read.start()
+        self.addCleanup(read.stop)
+
+    def test_memories_go_only_to_a_brain_the_boss_shares_with_and_a_failed_read_is_said(self):
+        self.assertNotIn("term_new", acp.persona(False, self.wrong.append))
+        self.assertIn("term_new", acp.persona(True, self.wrong.append))
+        self.assertEqual(self.wrong, [])
+        with unittest.mock.patch.object(acp.jarvis_desk, "memories", unittest.mock.Mock(side_effect=RuntimeError("no database"))):
+            self.assertIn("COULD NOT BE READ", acp.persona(True, self.wrong.append))
+        self.assertIn("no database", self.wrong[0])
+
     def tearDown(self):
         self.mind.close()
         self.folder.cleanup()

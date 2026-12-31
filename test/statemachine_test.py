@@ -67,10 +67,11 @@ class Terminal:
 
 class Case(unittest.TestCase):
     def setUp(self):
-        self.saved = [(m, k, getattr(m, k)) for m, k in ((talk, "tmux"), (talk, "PERSONA"), (talk, "subprocess"), (talk, "time"), (talk, "open_log"), (talk.Light, "show"), (talk.jarvis_spare.Spare, "needed"))]
+        self.saved = [(m, k, getattr(m, k)) for m, k in ((talk, "tmux"), (talk, "PERSONA"), (talk, "subprocess"), (talk, "time"), (talk, "open_log"), (talk.Light, "show"), (talk.jarvis_spare.Spare, "needed"), (talk.jarvis_desk, "memories"))]
         self.terminal, self.shown, self.notes, self.engines = Terminal(), [], [], []
         talk.tmux, talk.PERSONA = self.terminal, os.path.join(SANDBOX, "persona.md")
         talk.jarvis_spare.Spare.needed = lambda self: False
+        talk.jarvis_desk.memories = lambda store=None: {}
         talk.subprocess = types.SimpleNamespace(run=untouchable, PIPE=-1, SubprocessError=subprocess.SubprocessError, TimeoutExpired=subprocess.TimeoutExpired,
                                                 Popen=lambda *a, **k: self.engines.append(Engine()) or self.engines[-1])
         talk.open_log = lambda: open(os.devnull, "a")
@@ -427,6 +428,31 @@ class Lifecycle(Case):
             with open(given, encoding="utf-8") as f:
                 self.assertTrue(f.read().endswith(long))
             self.assertEqual(os.stat(given).st_mode & 0o777, 0o600)
+
+    def test_memories_reach_the_brain_at_every_start_and_a_failed_read_is_said(self):
+        def persona():
+            b.block = None
+            b.open()
+            with open(talk.PERSONA, encoding="utf-8") as f:
+                return f.read()
+
+        def broken(store=None):
+            raise RuntimeError("no database")
+        b = self.brain()
+        with unittest.mock.patch.object(talk, "PERSONA_BYTES", 10 ** 9):
+            self.assertIn("none yet", persona())
+            talk.jarvis_desk.memories = lambda store=None: {"orca-terminal": "term_new"}
+            self.assertIn("- orca-terminal: term_new\n", persona())
+            self.assertEqual(self.notes, [])
+            talk.jarvis_desk.memories = broken
+            self.assertIn("COULD NOT BE READ", persona())
+        self.assertEqual(len(self.notes), 1)
+        self.assertIn("no database", self.notes[0])
+
+    def test_a_tidied_conversation_is_told_the_memories_again(self):
+        hook = json.loads(talk.SETTINGS)["hooks"]["SessionStart"][0]
+        self.assertEqual(hook["matcher"], "compact")
+        self.assertTrue(os.access(hook["hooks"][0]["command"].strip("'"), os.X_OK))
 
     def test_a_persona_over_its_budget_is_said_aloud(self):
         b = self.brain()

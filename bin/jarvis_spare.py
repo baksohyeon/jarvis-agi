@@ -179,7 +179,7 @@ class Spare:
 
     def system(self):
         with open(os.path.join(HOME, "jarvis.md"), encoding="utf-8") as f:
-            return f.read().split("Seeing and doing")[0] + "\n" + OFFLINE
+            return f.read().split("Seeing and doing")[0] + "\n" + OFFLINE + "\n" + jarvis_desk.recalled(self.on_error)
 
     def answer(self, text, turn):
         facts = "Facts now: %s. Meetings today: %s." % (time.strftime("%A %Y-%m-%d %H:%M"), today())
@@ -231,6 +231,9 @@ class Spare:
 
 
 def test():
+    from unittest.mock import patch
+    read = patch.object(jarvis_desk, "memories", lambda store=None: {"orca-terminal": "term_new"})
+    read.start()
     said, wrong, rests = [], [], []
     s = Spare(lambda text, more: said.append((text, more)), wrong.append, lambda text: None)
     s.up, s.start, s.rest_later = lambda: bool(s.process), lambda: setattr(s, "process", True), lambda: rests.append(1)
@@ -252,9 +255,11 @@ def test():
     s.turn, s.use = 1, use
     assert "between" in s.use({"name": "timer", "arguments": "{\"minutes\": 0}"}) and s.use({"name": "x", "arguments": ""}) == "unknown tool"
     s.post = lambda messages: {"content": "ok"}
+    assert "term_new" in s.system(), "the spare brain is given the memories"
     for _ in range(20):
         s.answer("x", 1)
     assert len(s.messages) <= MAX_MESSAGES + 1 and s.messages[0]["role"] == "user", s.messages[0]
+    read.stop()
 
 
 if __name__ == "__main__" and "--test" in sys.argv:

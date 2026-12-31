@@ -42,6 +42,7 @@ PERSONA = os.path.expanduser("~/.local/share/jarvis-tts/persona.md")
 LAB = os.path.join(HOME, "bin", "lab")
 SETTINGS = json.dumps({
     "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": shlex.quote(os.path.join(HERE, "jarvis-now")), "timeout": 3}]}],
+              "SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": shlex.quote(os.path.join(HERE, "jarvis-facts")), "timeout": 15}]}],
               "PreToolUse": [{"matcher": "Bash|mcp__.*", "hooks": [{"type": "command", "command": "%s || exit 2" % shlex.quote(os.path.join(HERE, "jarvis_gate.py")), "timeout": 60}]}]},
     "promptSuggestionEnabled": False,
     "voice": {"enabled": True, "mode": "tap"}, "language": "korean",
@@ -299,10 +300,10 @@ class Brain:
         except OSError as e:    # a backup that fails must not keep the brain shut
             self.on_error("메모 백업에 실패했습니다: %s" % e)
         session = str(uuid.uuid4())
-        persona = "".join(open(os.path.join(HOME, f), encoding="utf-8").read() + "\n" for f in ("jarvis.md", "jarvis-notes.md")) + jarvis_memory.recall()
+        persona = "".join(open(os.path.join(HOME, f), encoding="utf-8").read() + "\n" for f in ("jarvis.md", "jarvis-notes.md")) + jarvis_desk.recalled(self.on_error) + jarvis_memory.recall()
         size = len(persona.encode())
         if size > PERSONA_BYTES:
-            self.on_error("인격 글과 메모가 %d바이트로 한도 %d바이트를 넘었습니다. 세션마다 통째로 실리니 jarvis-notes.md를 줄여 주세요" % (size, PERSONA_BYTES))
+            self.on_error("인격 글과 메모와 기억이 %d바이트로 한도 %d바이트를 넘었습니다. 세션마다 통째로 실리니 jarvis-notes.md나 기억(bin/jarvis-facts)을 줄여 주세요" % (size, PERSONA_BYTES))
         with open(os.open(PERSONA, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
             f.write(persona)
         os.chmod(PERSONA, 0o600)

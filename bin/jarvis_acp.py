@@ -73,10 +73,10 @@ def notes():
         return ""
 
 
-def persona(personal=False):
+def persona(personal=False, on_error=print):
     with open(os.path.join(HOME, "jarvis.md"), encoding="utf-8") as f:
         talk = f.read().split("How to be useful")[0]
-    return "\n".join((talk, SEATED, notes() if personal else ""))
+    return "\n".join((talk, SEATED, notes() + "\n" + jarvis_desk.recalled(on_error) if personal else ""))
 
 
 def clock():
@@ -166,7 +166,7 @@ class Mind:
             self.desk = jarvis_desk.Desk(held.desk, (*self.tools(self.ring), *jarvis_desk.errand_tools(held.seat.company, self.personal())), self.gate)
         init = self.call("initialize", {"protocolVersion": 1, "clientInfo": {"name": "jarvis", "version": "1"}, "clientCapabilities": {"session": {"compaction": {}}}}, START_SECONDS)
         setup = {"cwd": held.work, "mcpServers": [self.desk.card()] if self.desk else []}
-        self.first_persona = persona(self.personal())
+        self.first_persona = persona(self.personal(), self.on_error)
         if ((init.get("agentCapabilities") or {}).get("sessionCapabilities") or {}).get("systemPrompt") is not None:
             setup["systemPrompt"] = {"mode": "append", "content": [{"type": "text", "text": self.first_persona}]}
             self.first_persona = ""

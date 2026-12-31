@@ -12,7 +12,7 @@ SEAT = os.path.join(DATA, "brain.json")
 BAN = os.path.join(DATA, "brain.stopped")
 MANIFEST = os.environ.get("JARVIS_MANIFEST") or manifest.PATH
 BRAINS = os.environ.get("JARVIS_BRAINS") or os.path.join(os.path.dirname(HERE), "brains.json")
-USAGE = "사용법: brain 이름 [--share-notes] | brain --check | brain --reset\n  고를 수 있는 두뇌: %s\n  --share-notes는 메모와 다음 회의와 남은 심부름 전부를 두뇌의 회사로 보냅니다. 적지 않으면 그 두뇌가 남긴 심부름의 제목만 다시 읽습니다.\n  --reset은 처음의 두뇌로 돌아갑니다. 로그인은 남겨 둡니다."
+USAGE = "사용법: brain 이름 [--share-notes] | brain --check | brain --reset\n  고를 수 있는 두뇌: %s\n  --share-notes는 메모와 기억과 다음 회의와 남은 심부름 전부를 두뇌의 회사로 보냅니다. 적지 않으면 그 두뇌가 남긴 심부름의 제목만 다시 읽습니다.\n  --reset은 처음의 두뇌로 돌아갑니다. 로그인은 남겨 둡니다."
 
 
 def die(text):
@@ -105,9 +105,9 @@ def choose(name, brains, personal):
     print("두뇌를 정했습니다: %s. 자비스를 다시 켜면 앉습니다" % name)
     print("소리는 이 Mac을 떠나지 않습니다. 자비스에게 한 말과 지금 시각은 글로 %s에 갑니다" % brain["company"])
     if personal:
-        print("메모(jarvis-notes.md), 다음 회의, 남은 심부름, 배터리와 에이전트 상태도 %s에 보냅니다" % brain["company"])
+        print("메모(jarvis-notes.md), 기억(bin/jarvis-facts), 다음 회의, 남은 심부름, 배터리와 에이전트 상태도 %s에 보냅니다" % brain["company"])
     else:
-        print("메모, 회의, 다른 두뇌가 남긴 심부름은 보내지 않습니다. 보내려면: bin/brain %s --share-notes" % name)
+        print("메모, 기억, 회의, 다른 두뇌가 남긴 심부름은 보내지 않습니다. 보내려면: bin/brain %s --share-notes" % name)
 
 
 def check():
