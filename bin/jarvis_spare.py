@@ -16,6 +16,7 @@ START_SECONDS = 120
 IDLE_SECONDS = 600
 TRUST_SECONDS = 3
 ONLINE_SECONDS = 1.5
+RETRY_SECONDS = 5
 MAX_TURNS = 4
 MAX_MESSAGES = 13
 WAKING = "The internet is gone, boss. I am waking the spare brain, which can take a minute.\nKO: 인터넷이 끊겼습니다, 보스. 예비 두뇌를 깨우는 중이고, 길면 1분쯤 걸립니다."
@@ -34,22 +35,34 @@ ERRAND_TOOLS = {tool.name: tool for tool in jarvis_desk.errand_tools("spare", Tr
 TOOLS += [{"type": "function", "function": {"name": t.name, "description": t.about, "parameters": t.listed()["inputSchema"]}} for t in ERRAND_TOOLS.values()]
 
 
-def reachable():
+def reachable(timeout=ONLINE_SECONDS):
+    began = time.time()
     try:
-        socket.create_connection(("api.anthropic.com", 443), ONLINE_SECONDS).close()
+        socket.create_connection(("api.anthropic.com", 443), timeout).close()
         return True
-    except OSError:
+    except OSError as error:
+        missed("%s after %.1f s" % (error, time.time() - began))
         return False
 
 
-def online(tries=2):
-    for _ in range(tries):
+def missed(why):
+    try:
+        with open(DATA + "/offline.log", "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%F %T"), why))
+    except OSError:
+        pass
+
+
+def online(waits=(ONLINE_SECONDS, RETRY_SECONDS)):
+    for wait in waits:
         seen = []
-        probe = threading.Thread(target=lambda: seen.append(reachable()), daemon=True)
+        probe = threading.Thread(target=lambda: seen.append(reachable(wait)), daemon=True)
         probe.start()
-        probe.join(ONLINE_SECONDS + .5)
+        probe.join(wait + .5)
         if any(seen):
             return True
+        if not seen:
+            missed("no answer in %.1f s" % (wait + .5))
     return False
 
 
