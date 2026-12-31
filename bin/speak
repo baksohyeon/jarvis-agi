@@ -1,3 +1,15 @@
 #!/bin/bash
 set -euo pipefail
-if (($#)); then exec say -v Daniel -- "$*"; else exec say -v Daniel -f -; fi
+HOME_TTS=$HOME/.local/share/jarvis-tts
+MODEL=${JARVIS_MODEL:-$HOME_TTS/voices/jarvis-high.onnx}
+if (($#)); then text=$*; else text=$(cat); fi
+text=${text//$'\n'/ }
+[[ $text =~ [^[:space:]] ]] || exit 0
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+if "$HOME_TTS/bin/piper" -m "$MODEL" -f "$work/a.wav" -- "$text" 2>"$work/err"; then
+  afplay "$work/a.wav"
+else
+  echo "speak: Piper failed, using Daniel: $(tail -1 "$work/err")" >&2
+  printf '%s\n' "$text" | say -v Daniel
+fi

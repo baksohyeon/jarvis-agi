@@ -1,7 +1,5 @@
-import json, os, re, subprocess, threading, time, zlib
+import json, os, re, subprocess, time, zlib
 
-HERE = os.path.dirname(os.path.realpath(__file__))
-LAB = os.path.join(HERE, "lab")
 TODAY = os.path.expanduser("~/.local/share/jarvis-tts/today.json")
 STUCK = ("blocked", "permission", "waiting", "needs", "input")
 BOTS = os.path.expanduser("~/.orca/bots/")
@@ -91,29 +89,6 @@ def meetings():
             return [m for m in json.load(f) if isinstance(m, dict) and m.get("at")]
     except (OSError, ValueError, TypeError):
         return []
-
-
-class Desktop:
-    def __init__(self):
-        self.on, self.shown, self.lock = False, None, threading.Lock()
-
-    def order(self, what):
-        return subprocess.run([LAB, json.dumps(what)], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=20).returncode == 0
-
-    def toggle(self):
-        with self.lock:
-            self.on, self.shown = not self.on, None
-            self.order({"home": self.on})
-
-    def update(self, agents):
-        rank = {"blocked": 0, "error": 0, "working": 1}
-        rows = sorted(agents.items(), key=lambda a: (rank.get(a[1][1], 2), a[0]))
-        busy = [a for a in rows if a[1][1] in rank]
-        rows = (busy + [a for a in rows if a[1][1] not in rank][:max(0, 5 - len(busy))])[:12]
-        world = {"agents": [{"id": i, "name": n[:26], "state": s, "text": " ".join(t.split())[:34]} for i, (n, s, t) in sorted(rows)], "events": meetings()}
-        with self.lock:
-            if self.on and world != self.shown and self.order({"home": True, "world": world}):
-                self.shown = world
 
 
 class Reminder:

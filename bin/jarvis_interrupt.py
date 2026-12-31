@@ -29,7 +29,8 @@ def spoken(name):
 
 
 class Ledger:
-    def __init__(self, path=None):
+    def __init__(self, path=None, on_error=lambda text: None):
+        self.on_error = on_error
         self.path = os.path.expanduser(path or os.environ.get("JARVIS_ANNOUNCED") or LEDGER)
         self.rows = {"waiting": {}, "done": {}}
         try:
@@ -54,8 +55,8 @@ class Ledger:
             os.chmod(self.path + ".part", 0o600)
             os.replace(self.path + ".part", self.path)
             self.written = body
-        except OSError:
-            pass
+        except OSError as e:
+            self.on_error("알린 일을 적지 못했습니다. 다시 켜면 같은 알림을 또 할 수 있습니다: %s" % e)
 
 
 class Manners:

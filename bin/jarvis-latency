@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-import json, os, sys, tempfile, time
+import collections, datetime, glob, json, os, re, sys, tempfile, time
 
+HOME = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+OWN_ACCOUNT = os.path.expanduser("~/.local/share/jarvis-tts/claude")
+INPUT = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 LAPS = os.path.expanduser("~/.local/share/jarvis-tts/latency.jsonl")
 STAGES = ("recognise", "deliver", "brain", "voice", "felt")
 
@@ -49,6 +52,107 @@ def report(rows):
     return "\n".join(out)
 
 
+def transcripts():
+    account = OWN_ACCOUNT if os.path.isdir(OWN_ACCOUNT) else os.path.expanduser("~/.claude")
+    return os.path.join(account, "projects", re.sub(r"[^A-Za-z0-9]", "-", HOME))
+
+
+def entries(folder):
+    seen = set()
+    for path in sorted(glob.glob(os.path.join(folder, "*.jsonl"))):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            yield None, 0
+            for line in f:
+                try:
+                    e = json.loads(line)
+                    at = datetime.datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
+                if e.get("isSidechain") or e.get("uuid") in seen:
+                    continue
+                if e.get("uuid"):
+                    seen.add(e["uuid"])
+                yield e, at
+
+
+def spoken(e):
+    if (e.get("attachment") or {}).get("type") == "queued_command":
+        return e["attachment"].get("prompt")
+    if e.get("type") == "user" and not e.get("isMeta") and not e.get("isCompactSummary"):
+        return e["message"]["content"]
+
+
+def kind_of(said):
+    mark = re.match(r"\((voice|typed|heartbeat|app)\)", said)
+    if mark:
+        return mark[1]
+    return "notification" if said.startswith("<task") else None if said.startswith(("<", "[")) else "voice"
+
+
+def brain(folder):
+    turns, requests, tools, turn = [], {}, [], None
+    for e, at in entries(folder):
+        if e is None:
+            turn = None
+            continue
+        said = spoken(e)
+        if isinstance(said, str) and kind_of(said):
+            turn = {"at": at, "kind": kind_of(said), "queued": e.get("type") != "user", "first": None, "before": 0, "tools": 0, "inputs": []}
+            turns.append(turn)
+        elif isinstance(said, list):
+            for block in said:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    wrong = bool(block.get("is_error"))
+                    tools.append((at, wrong, wrong and "PreToolUse" in str(block.get("content"))))
+                    if turn:
+                        turn["tools"] += 1
+        if e.get("type") == "assistant" and e["message"].get("model") != "<synthetic>":
+            m = e["message"]
+            if m["id"] not in requests:
+                total = sum(m["usage"].get(k) or 0 for k in INPUT)
+                requests[m["id"]] = (at, total, m["usage"].get(INPUT[1]) or 0)
+                if turn:
+                    turn["inputs"].append(total)
+            if turn and turn["first"] is None and any(b.get("type") == "text" and b["text"].strip() for b in m["content"]):
+                turn["first"], turn["before"] = at - turn["at"], turn["tools"]
+    return turns, list(requests.values()), tools
+
+
+def day(at):
+    return time.strftime("%Y-%m-%d", time.localtime(at))
+
+
+def brain_report(turns, requests, tools, folder):
+    if not requests:
+        return "No transcripts in %s. Name another folder after --brain." % folder
+    asked = [t for t in turns if t["kind"] in ("voice", "typed") and not t["queued"] and t["first"] is not None and t["inputs"]]
+
+    def first(some):
+        times = [t["first"] for t in some]
+        return "%5d %7.1fs %13.1fs" % (len(times), middle(times, .5), middle(times, .9)) if times else "%5d %8s %14s" % (0, "-", "-")
+
+    out = ["First text: seconds from a spoken or typed message to the first written words of the answer.", "",
+           "day          turns   median  slowest tenth   tools  errors  held by a hook   requests  input median  input total  cached"]
+    for when in sorted({day(x[0]) for x in requests + tools} | {day(t["at"]) for t in asked}):
+        used = [x for x in tools if day(x[0]) == when]
+        sent = [x for x in requests if day(x[0]) == when]
+        total = sum(x[1] for x in sent)
+        wrong = sum(x[1] for x in used)
+        out.append("%s   %s   %5d  %6s  %14d   %8d  %12s  %11s  %6s" % (
+            when, first([t for t in asked if day(t["at"]) == when]), len(used), "%.1f%%" % (100 * wrong / len(used)) if used else "-", sum(x[2] for x in used),
+            len(sent), format(middle([x[1] for x in sent], .5), ",") if sent else "-", "%.1fM" % (total / 1e6), "%.1f%%" % (100 * sum(x[2] for x in sent) / total) if total else "-"))
+    out += ["", "all days                 turns   median  slowest tenth"]
+    for name, some in [("no tool before it", [t for t in asked if not t["before"]]), ("one tool", [t for t in asked if t["before"] == 1]), ("two or more", [t for t in asked if t["before"] > 1])] + [
+            ("no tool, input %s" % name, [t for t in asked if not t["before"] and low <= t["inputs"][0] < high]) for name, low, high in (("< 100k", 0, 1e5), ("< 200k", 1e5, 2e5), (">= 200k", 2e5, 1e12))]:
+        out.append("  %-22s %s" % (name, first(some)))
+    out += ["", "all days        turns   requests per turn   share of all input"]
+    everything = sum(x[1] for x in requests) or 1
+    for kind, count in collections.Counter(t["kind"] for t in turns).most_common():
+        some = [t["inputs"] for t in turns if t["kind"] == kind]
+        out.append("  %-12s %6d %19.1f %19.1f%%" % (kind, count, sum(map(len, some)) / count, 100 * sum(map(sum, some)) / everything))
+    return "\n".join(out)
+
+
 def test():
     with tempfile.TemporaryDirectory() as folder:
         path = os.path.join(folder, "latency.jsonl")
@@ -63,6 +167,34 @@ def test():
         text = report(rows)
         assert "voice, 1 turns" in text and "typed, 1 turns" in text and "within 3 seconds: 100%" in text and "within 3 seconds: 0%" in text, text
         assert " 50%" in text and "a filler line was spoken first in 1 turns" in text, text
+        assert "No transcripts" in brain_report(*brain(folder + "/none"), folder)
+
+        def row(clock, **what):
+            return json.dumps(dict(what, timestamp="2026-01-0%sZ" % clock, uuid=what.get("uuid", clock))) + "\n"
+
+        def answer(clock, name, *blocks, size=100):
+            return row(clock, type="assistant", message={"id": name, "model": "m", "usage": {"input_tokens": 10, "cache_read_input_tokens": size - 10}, "content": list(blocks)})
+
+        def person(clock, content, **more):
+            return row(clock, type="user", message={"content": content}, **more)
+
+        text = {"type": "text", "text": "Yes."}
+        done, failed, held = ({"type": "tool_result", "content": c, "is_error": e} for c, e in (("ok", False), ("no such file", True), ("PreToolUse: wait", True)))
+        lines = [person("2T12:00:00", "(typed) hi"), answer("2T12:00:02", "a", text), answer("2T12:00:03", "a", text),
+                 person("3T12:00:00", "(voice) look"), answer("3T12:00:01", "b", {"type": "tool_use"}, size=300), person("3T12:00:02", [done]), person("3T12:00:03", [failed]),
+                 row("3T12:00:04", type="user", isSidechain=True, message={"content": [failed]}), person("3T12:00:05", [held]), answer("3T12:00:08", "c", text, size=500),
+                 person("3T12:01:00", "<task-notification>"), answer("3T12:01:01", "d", text, size=700)]
+        with open(os.path.join(folder, "one.jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(lines) + "half a li")
+        with open(os.path.join(folder, "two.jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(lines[:3]))
+        os.remove(path)
+        turns, requests, tools = brain(folder)
+        assert [(t["kind"], t["first"], t["before"], t["inputs"]) for t in turns] == [("typed", 2, 0, [100]), ("voice", 8, 3, [300, 500]), ("notification", 1, 0, [700])], turns
+        assert len(requests) == 4 and [x[1:] for x in tools] == [(False, False), (True, False), (True, True)], (requests, tools)
+        shown = [line.split() for line in brain_report(turns, requests, tools, folder).splitlines()]
+        assert ["2026-01-02", "1", "2.0s", "2.0s", "0", "-", "0", "1", "100", "0.0M", "90.0%"] in shown, shown
+        assert ["2026-01-03", "1", "8.0s", "8.0s", "3", "66.7%", "1", "3", "500", "0.0M", "98.0%"] in shown, shown
     print("ok latency")
 
 
@@ -71,7 +203,10 @@ if __name__ == "__main__":
         test()
     elif sys.argv[1:2] == ["--today"]:
         print(report(read(LAPS, time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d")))))
+    elif sys.argv[1:2] == ["--brain"] and len(sys.argv) < 4:
+        folder = sys.argv[2] if sys.argv[2:] else transcripts()
+        print(brain_report(*brain(folder), folder))
     elif not sys.argv[1:]:
         print(report(read(LAPS)))
     else:
-        sys.exit("jarvis-latency [--today | --test]")
+        sys.exit("jarvis-latency [--today | --brain [FOLDER] | --test]")

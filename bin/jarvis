@@ -5,7 +5,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 import jarvis_approve, jarvis_gate
 import jarvis_talk
 import jarvis_spare, jarvis_world
-import jarvis_interrupt, jarvis_memory, jarvis_thought
+import jarvis_interrupt
 from jarvis_interrupt import Ledger, Manners, PATIENCE as PATIENCE_SECONDS, spoken
 
 SPEAK = os.path.join(os.path.dirname(os.path.realpath(__file__)), "speak")
@@ -214,8 +214,7 @@ class Monitor(threading.Thread):
         super().__init__()
         self.agents, self.vitals, self.log, self.muted, self.voice = {}, {}, [], False, None
         self.net = None
-        self.manners, self.desktop, self.quit = Manners(Ledger()), jarvis_world.Desktop(), threading.Event()
-        self.memory, self.thought = jarvis_memory.Memory(), jarvis_thought.Thought()
+        self.manners, self.quit = Manners(Ledger(on_error=self.warn)), threading.Event()
         self.screen, self.meetings = True, jarvis_world.Reminder(jarvis_talk.KOREAN)
         self.desk = jarvis_approve.Desk(lambda text: self.talk.show_other(text))
         self.warned = {}
@@ -255,12 +254,6 @@ class Monitor(threading.Thread):
             self.note(line)
         if lines and not self.muted:
             threading.Thread(target=self.speak, args=(" ".join(lines),), daemon=True).start()
-
-    def think(self, agents):
-        said = self.thought.due(agents, jarvis_world.meetings(), time.time(), mode=self.talk.mode, muted=self.muted, hush=self.talk.quiet_until)
-        for line in said:
-            self.talk.light.show(who="jarvis", text=line)
-        self.say(said)
 
     def speak(self, text):
         if self.talk.say(text):
@@ -312,13 +305,10 @@ class Monitor(threading.Thread):
             else:
                 self.step("알림", lambda: self.announce(new))
             self.agents, first = new, False
-            self.step("바탕화면", lambda: self.desktop.update(new))
             self.step("화면", lambda: self.talk.light.show(world=jarvis_world.sky(new, jarvis_world.meetings(), time.time())))
             self.step("상황 전달", lambda: jarvis_world.tell_brain(new))
             self.step("승인 창", lambda: self.desk.look({i: name for i, (name, state, _) in new.items() if state == "blocked" and i != brain}))
             self.step("일정", lambda: self.say(self.meetings.due(jarvis_world.meetings(), time.time())))
-            self.step("생각", lambda: self.think(new))
-            self.step("기억 정리", lambda: self.memory.tick(self.talk.mode, time.time()))
         except Exception as e:
             self.warn("점검 실패: %s: %s" % (type(e).__name__, e))
         self.step("대기", self.pause)
@@ -402,9 +392,7 @@ def test():
     jarvis_world.test()
     jarvis_spare.test()
     jarvis_talk.test()
-    jarvis_memory.test()
     jarvis_interrupt.test()
-    jarvis_thought.test()
     was = {"a": ("x", "working", ""), "b": ("y", "blocked", ""), "c": ("z", "idle", "")}
     now = {"a": ("x", "blocked", ""), "b": ("y", "blocked", ""), "c": ("z", "done", ""), "d": ("n", "blocked", "")}
     waits = ["Boss, x is waiting for you.", "Boss, y is waiting for you.", "Boss, n is waiting for you."]
@@ -460,12 +448,6 @@ def tell_of_dead_threads(m):
     threading.excepthook = hook
 
 
-def off_features(m):
-    off = [name for name, on in (("기억 정리(bin/jarvis_memory.py on)", jarvis_memory.read_state().get("on")), ("생각 말하기", m.thought.on)) if not on]
-    if off:
-        m.note("꺼져 있는 기능: " + ", ".join(off))
-
-
 def alone():
     see_every_session()
     held = only_one()
@@ -479,17 +461,12 @@ def alone():
             mic(m.talk, "mute" if what == "mic" else what)
         elif what == "log":
             m.talk.light.show(card=chat_card())
-        elif what == "home":
-            m.desktop.toggle()
-        elif what == "thoughts":
-            m.note("생각 말하기: %s" % ("켬" if m.thought.toggle() else "끔"))
         elif what == "quit":
             m.quit.set()
-    m.talk.on_menu, m.talk.on_answer, m.screen = menu, lambda yes: m.note(jarvis_approve.sentence(*m.desk.answer(yes))), False
+    m.talk.on_menu, m.talk.on_answer, m.screen = menu, lambda yes, card: m.note(jarvis_approve.sentence(*m.desk.answer(yes, card))), False
     signal.signal(signal.SIGTERM, lambda *_: m.quit.set())
     m.talk.light.stays = True
     tell_of_dead_threads(m)
-    off_features(m)
     m.start()
     wake(m.talk)
     try:
@@ -499,8 +476,6 @@ def alone():
         m.talk.stop()
         m.talk.brain.close()
         m.talk.light.close()
-        if m.desktop.on:
-            m.desktop.toggle()
 
 
 def app():
@@ -534,7 +509,7 @@ def main():
     see_every_session()
     held = only_one()
     m = Monitor()
-    m.talk.on_answer = lambda yes: m.note(jarvis_approve.sentence(*m.desk.answer(yes)))
+    m.talk.on_answer = lambda yes, card: m.note(jarvis_approve.sentence(*m.desk.answer(yes, card)))
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     tell_of_dead_threads(m)

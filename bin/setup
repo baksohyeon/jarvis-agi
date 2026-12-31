@@ -42,8 +42,8 @@ matches() { [[ -f $1 && $(shasum -a 256 "$1" | cut -d' ' -f1) == "$2" ]]; }
 intact() { matches "$HOME_TTS/$1" "$2"; }
 built() { [[ -x $HOME_TTS/$1 && ! $HERE/$1.swift -nt $HOME_TTS/$1 ]]; }
 lab_built() {
-  [[ -x $LAB_APP && -s $HOME_TTS/lab/earth.bin ]] || return 1
-  local name; for name in lab world fleet tactical planet vitals helios; do [[ ! $HERE/$name.swift -nt $LAB_APP ]] || return 1; done
+  [[ -x $LAB_APP ]] || return 1
+  local name; for name in lab real planet helios discover; do [[ ! $HERE/$name.swift -nt $LAB_APP ]] || return 1; done
 }
 model_dir() { printf '%s/models--%s' "$HUB" "${1//\//--}"; }
 pinned() { [[ -f $(model_dir "$1")/refs/main && $(<"$(model_dir "$1")/refs/main") == "$2" ]]; }
@@ -174,7 +174,7 @@ check() {
     else ok "모델 $repo"; fi
   done <<<"$MODELS"
   if spare_there; then ok "예비 두뇌"; else todo "예비 두뇌(인터넷이 끊겼을 때 대신 대답, 16GB, 선택): $HERE/setup --spare"; fi
-  if lab_built; then ok "바탕화면 작업실 (lab)"; else no "바탕화면 작업실 (lab, 다시 빌드 필요)"; fi
+  if lab_built; then ok "홀로그램 작업실 (lab)"; else no "홀로그램 작업실 (lab, 다시 빌드 필요)"; fi
   if "$HERE/converse" --test >/dev/null 2>&1; then ok "대화 엔진 자체 점검"; else no "대화 엔진 자체 점검"; fi
   if [[ -x $JARVIS_APP && ! $HERE/launcher.swift -nt $JARVIS_APP ]]; then ok "Jarvis.app"
   else todo "Jarvis.app 만들고 열기: $HERE/jarvis --app"; fi
@@ -248,8 +248,7 @@ for name in duplex hologram; do
   built "$name" || xcrun swiftc -suppress-warnings -O -o "$HOME_TTS/$name" "$HERE/$name.swift" || die "$name 빌드에 실패했습니다"
 done
 if ! lab_built; then
-  [[ -s $HOME_TTS/lab/earth.bin ]] || echo "바탕화면 지구 자료를 내려받습니다 (Natural Earth, 약 7MB)"
-  "$HERE/lab" --build || die "바탕화면 작업실(lab) 빌드에 실패했습니다"
+  "$HERE/lab" --build || die "홀로그램 작업실(lab) 빌드에 실패했습니다"
 fi
 
 while read -r repo revision size files; do

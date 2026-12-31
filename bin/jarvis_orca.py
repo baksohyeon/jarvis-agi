@@ -125,17 +125,17 @@ class Orca:
     def start(self, kind: str, path: str, prompt: str) -> crew.Agent:
         if not path:
             raise crew.Refused("Say which project folder. In Orca the agent works in a folder that Orca already knows.")
-        before = [row["address"] for row in rows()]
+        doubt = crew.Unseen(kind, [row["address"] for row in rows()], [])
         name = {"agy": "antigravity"}.get(kind, kind)
         try:
             made = orca("agent", "launch", "--agent", name, "--worktree", "path:" + path, "--prompt", prompt, seconds=30)["outcome"]
         except crew.Lost as e:
             try:
-                found = self.find((kind, before))
+                found = self.find(doubt)
             except (crew.Lost, crew.Refused):
                 found = None
             if not found:
-                raise crew.Unsure((kind, before)) from e
+                raise crew.Unsure(doubt) from e
             return found
         address = made["handle"] if made.get("kind") == "terminal" else made["sessionId"]
         try:
@@ -145,9 +145,8 @@ class Orca:
         return crew.Agent(row.get("address") or "orca:" + address, kind, row.get("state") or "unknown", row.get("title") or "")
 
     def find(self, doubt: Any) -> Any:
-        kind, before = doubt
-        fresh = [row for row in rows() if row["address"] not in before and row["kind"] == kind]
-        return crew.Agent(fresh[0]["address"], kind, fresh[0]["state"], fresh[0]["title"]) if fresh else None
+        fresh = [row for row in rows() if row["address"] not in doubt.before and row["kind"] == doubt.kind]
+        return crew.Agent(fresh[0]["address"], doubt.kind, fresh[0]["state"], fresh[0]["title"]) if fresh else None
 
     def read(self, wanted: str) -> Tuple[str, str, str]:
         row = self.row(wanted)

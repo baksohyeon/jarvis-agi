@@ -823,7 +823,7 @@ final class Grip: NSView {
     }
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
-        for (title, word) in [(state.muted ? "소리 켜기" : "소리 끄기", "mute"), (state.mode == .off ? "깨우기" : state.micMuted ? "마이크 켜기" : "마이크 끄기", "mic"), ("음성 감지로 듣기", "voice"), ("눌러서 말하기 (⌃⌥T)", "ptt"), ("글로 말하기", "write"), ("지난 대화 보기", "log"), (state.barHidden ? "단추 막대 보이기" : "단추 막대 숨기기", "bar"), ("바탕화면 켜기/끄기", "home"), ("생각 말하기 켜기/끄기", "thoughts"), ("-", ""), ("자비스 종료", "quit")] {
+        for (title, word) in [(state.muted ? "소리 켜기" : "소리 끄기", "mute"), (state.mode == .off ? "깨우기" : state.micMuted ? "마이크 켜기" : "마이크 끄기", "mic"), ("음성 감지로 듣기", "voice"), ("눌러서 말하기 (⌃⌥T)", "ptt"), ("글로 말하기", "write"), ("지난 대화 보기", "log"), (state.barHidden ? "단추 막대 보이기" : "단추 막대 숨기기", "bar"), ("-", ""), ("자비스 종료", "quit")] {
             let item = title == "-" ? NSMenuItem.separator() : NSMenuItem(title: title, action: #selector(choose), keyEquivalent: "")
             item.representedObject = word; item.target = self; menu.addItem(item)
             if word == (state.ptt ? "ptt" : "voice") { item.state = .on }

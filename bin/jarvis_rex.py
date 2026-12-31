@@ -131,7 +131,7 @@ class Rex:
         if not program:
             raise crew.Refused("%s is not installed on this Mac." % kind)
         label = "Jarvis " + kind
-        before = [block["block_id"] for block in blocks()]
+        before = ["rex:" + block["block_id"] for block in blocks()]
         sessions = result("ls", "--json")["sessions"]
         home = next((s for s in sessions if s.get("label") == "Jarvis"), sessions[0] if len(sessions) == 1 else None)
         launch = ("--cwd", path or WORKSPACE, "--keep-open", "--shell=none", "--json", "--", program, *crew.KINDS[kind], prompt)
@@ -144,19 +144,19 @@ class Rex:
             made = BLOCK.findall(said)
         except crew.Lost:
             pass
-        doubt = (kind, before, made)
+        doubt = crew.Unseen(kind, before, made)
         agent = self.find(doubt)
         if not agent:
             raise crew.Unsure(doubt)
         return agent
 
     def find(self, doubt: Any) -> Any:
-        kind, before, ours = doubt
+        kind = doubt.kind
         until = time.monotonic() + START_SECONDS
         made = None
         while True:
             try:
-                fresh = [block for block in blocks() if (block["block_id"] in ours if ours else block["block_id"] not in before
+                fresh = [block for block in blocks() if (block["block_id"] in doubt.made if doubt.made else "rex:" + block["block_id"] not in doubt.before
                          and (block.get("label") == "Jarvis " + kind or block["session"] == "Jarvis"))]
                 for block in fresh:
                     record = told(block)

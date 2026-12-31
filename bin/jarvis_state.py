@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from enum import Enum
 from typing import NamedTuple
 
@@ -8,6 +9,34 @@ class Turn(Enum):
 
 class At(Enum):
     STANDBY, LISTENING, HEARING, THINKING, SPEAKING = "standby", "listening", "hearing", "thinking", "speaking"
+
+
+class Written(Enum):
+    HEARTBEAT, SENT, DIRECT = "heartbeat", "sent", "direct"
+
+
+@dataclass(frozen=True)
+class NoCard:
+    text = ""
+
+
+@dataclass(frozen=True)
+class BrainQuestion:
+    text: str
+
+
+@dataclass(frozen=True)
+class Request:
+    text: str
+
+
+@dataclass(frozen=True)
+class AgentQuestion:
+    text: str
+
+
+def card(question, request, agent):
+    return BrainQuestion(question) if question else Request(request) if request else AgentQuestion(agent) if agent else NoCard()
 
 
 class Off(NamedTuple):

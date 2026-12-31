@@ -2,14 +2,17 @@
 """lab JSON   Gives one order to Jarvis's workspace, opening it if needed, and prints what happened.
 
 lab '{"show": "expo"}'       ready-made: expo, atom, reactor
+lab '{"show": "discover", "hands": true}'   take a fair-ground apart by hand until a new element shows.
+  pinch a part and flick it away; pinch empty space to turn; both hands pinched to spread. R restarts, Z undoes, esc closes
 lab '{"show": {"file": "~/x.usdz"}}'   usdz, obj, stl, dae
+lab '{"show": {"file": "~/x.usdz", "real": true}}'   keeps the file's materials: lights, bloom, stars, motion
+  focus NAME ("" back)
 lab '{"show": {"title": "Jet engine", "parts": [{"name": "Fan", "shape": "box", "size": [w,h,d], "at": [x,y,z],
      "turn": [degrees x,y,z], "copies": 12, "orbit": 0.6, "spin": 1, "color": "ice|warm|white"}]}}'
   sizes: box [w,h,d]  sphere [r]  cylinder [r,h]  cone [top,bottom,h]  torus [ring,pipe]  tube [in,out,h]  capsule [r,h]
   path uses "points". y is up. copies stand in a circle of radius orbit around the part's own y axis.
 other orders: highlight NAME ("" for all), remove NAME or [NAMES], restore, explode 0..3, scale FACTOR, spin SPEED,
   dismiss, panel {title, text}, clear, hands true|false, close. Several may go in one JSON.
-  home true|false (the desktop), world {agents: [{id, name, state, text}], events: [{at: "16:00", end, title}]}
 lab --build   compiles the app
 """
 import json, os, shutil, subprocess, sys, time
@@ -28,13 +31,11 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
 
 def build():
     os.makedirs(os.path.dirname(BINARY), exist_ok=True)
-    sources = [os.path.join(HERE, n + ".swift") for n in ("lab", "world", "fleet", "tactical", "planet", "vitals", "helios")]
+    sources = [os.path.join(HERE, n + ".swift") for n in ("lab", "real", "planet", "helios", "discover")]
     if os.path.exists(BINARY) and os.path.getmtime(BINARY) >= max(os.path.getmtime(s) for s in sources + [os.path.abspath(__file__)]):
         return
     with open(APP + "/Contents/Info.plist", "w", encoding="utf-8") as f:
         f.write(PLIST)
-    if not os.path.exists(HOME + "/earth.bin"):
-        subprocess.run([os.path.join(HERE, "earth.py"), HOME + "/earth.bin"], check=True)
     main = os.path.join(HOME, "main.swift")
     shutil.copy(os.path.join(HERE, "lab.swift"), main)
     part = BINARY + ".part"

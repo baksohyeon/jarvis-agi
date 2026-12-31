@@ -344,7 +344,7 @@ class Starter:
     def start(self, kind: str, path: str, prompt: str) -> crew.Agent:
         self.started += 1
         if self.started == 1:
-            raise crew.Unsure(("codex", []))
+            raise crew.Unsure(crew.Unseen("codex", [], []))
         return crew.Agent("rex:two", kind, "working", "")
 
     def find(self, doubt: Any) -> Optional[crew.Agent]:
@@ -424,6 +424,16 @@ class Start(unittest.TestCase):
         team = crew.Crew((host,))
         team.start("codex", "rex", HERE, TASK)
         self.assertIn("rex:two", team.start("codex", "rex", HERE, "Another task."))
+        doubt, = team.unseen.values()
+        self.assertEqual(doubt.before, ["rex:two"], "an agent that is known is never taken for the one in doubt")
+
+    def test_another_start_in_between_does_not_forget_the_one_in_doubt(self) -> None:
+        host = Starter(crew.Agent("rex:one", "codex", "working", ""))
+        team = crew.Crew((host,))
+        for task in (TASK, "Another task."):
+            team.start("codex", "rex", HERE, task)
+        self.assertIn("rex:one", team.start("codex", "rex", HERE, TASK))
+        self.assertEqual(host.started, 2)
 
 
 class Hosts(unittest.TestCase):

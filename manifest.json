@@ -32,20 +32,6 @@
    "group": "setup",
    "dest": "speaker.onnx"
   },
-  "ne_50m_land.geojson": {
-   "url": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/f1890d9f152c896d250a77557a5751a93d494776/geojson/ne_50m_land.geojson",
-   "sha256": "e874b27a51d146452be360cafb3cc50c86001074a67d534113e6534682f9826b",
-   "size": 1636166,
-   "license": "public domain, Natural Earth v5.1.2",
-   "group": "earth"
-  },
-  "ne_10m_populated_places_simple.geojson": {
-   "url": "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/f1890d9f152c896d250a77557a5751a93d494776/geojson/ne_10m_populated_places_simple.geojson",
-   "sha256": "fd3fa867a320cbd5c5b6bb5bc550afeec2939fb2cef688e508007282a55ac42f",
-   "size": 4932147,
-   "license": "public domain, Natural Earth v5.1.2",
-   "group": "earth"
-  },
   "codex-acp": {
    "url": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.18.0.tgz",
    "sha256": "f48fb195c509ddff3e9f881470bb96398f9decf449a87cb02f92567110aceb13",

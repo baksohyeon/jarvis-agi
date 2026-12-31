@@ -11,23 +11,47 @@ KEPT = os.path.expanduser("~/.local/share/jarvis-tts/notes-backup")
 USAGE = 'usage: jarvis-facts                      print the memories a brain is given\n       jarvis-facts move KEY "words"    move the one line of jarvis-notes.md that holds the words into a memory'
 
 
-def move(key, words, notes=NOTES, kept=KEPT):
+def read(notes):
     with open(notes, encoding="utf-8") as f:
-        text = f.read()
-    lines = text.splitlines(True)
-    found = [n for n, line in enumerate(lines) if words.strip() and words in line]
+        return f.read()
+
+
+def keep(text, kept):
+    os.makedirs(kept, mode=0o700, exist_ok=True)
+    while True:
+        copy = os.path.join(kept, time.strftime("%Y-%m-%d-%H%M%S.md"))
+        try:
+            with open(copy, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+                f.write(text)
+            return copy
+        except FileExistsError:
+            time.sleep(.1)
+
+
+def drop(line, notes):
+    path = os.path.realpath(notes)
+    left = read(path).splitlines(True)
+    if line in left:
+        left.remove(line)
+        with open(path + ".part", "w", encoding="utf-8", opener=lambda part, flags: os.open(part, flags, 0o600)) as f:
+            f.write("".join(left))
+        os.chmod(path + ".part", os.stat(path).st_mode & 0o777)
+        os.replace(path + ".part", path)
+
+
+def move(key, words, notes=NOTES, kept=KEPT):
+    text = read(notes)
+    found = [line for line in text.splitlines(True) if words.strip() and words in line]
     if len(found) != 1:
         raise jarvis_desk.Refused("%d lines of the notes hold those words; it must be exactly one" % len(found))
-    if key in jarvis_desk.memories():
+    fact = " ".join(found[0].split()).removeprefix("- ")
+    known = jarvis_desk.memories().get(key)
+    if known not in (None, fact):
         raise jarvis_desk.Refused("%s is already a memory" % key)
-    fact = " ".join(lines[found[0]].split()).removeprefix("- ")
-    os.makedirs(kept, mode=0o700, exist_ok=True)
-    copy = os.path.join(kept, time.strftime("%Y-%m-%d-%H%M%S.md"))
-    with open(copy, "w", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
-        f.write(text)
-    jarvis_desk.remember(key, fact)
-    with open(notes, "w", encoding="utf-8") as f:
-        f.write("".join(lines[:found[0]] + lines[found[0] + 1:]))
+    copy = keep(text, kept)
+    if known is None:
+        jarvis_desk.remember(key, fact)
+    drop(found[0], notes)
     if not jarvis_desk.back_up(jarvis_desk.ERRANDS):
         print("moved, but the backup of the store failed: run bin/setup", file=sys.stderr)
     print("%s: %s\nThe notes as they were: %s" % (key, fact, copy))

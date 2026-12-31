@@ -448,6 +448,7 @@ class Conversation:
 
     def say(self, text):
         if self.deserted:
+            emit("error", text="소리를 낼 장치가 없어 말하지 못했습니다: " + text)
             return
         with self.changed:
             self.todo.extend(sentences(text))

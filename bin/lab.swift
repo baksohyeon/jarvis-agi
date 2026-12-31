@@ -4,7 +4,7 @@ import SceneKit
 import SwiftUI
 import Vision
 
-let HOME = NSHomeDirectory() + "/.local/share/jarvis-tts/lab", INBOX = HOME + "/in"
+let HOME = ProcessInfo.processInfo.environment["JARVIS_LAB_HOME"] ?? NSHomeDirectory() + "/.local/share/jarvis-tts/lab", INBOX = HOME + "/in"
 let guardFD: Int32 = { try? FileManager.default.createDirectory(atPath: INBOX, withIntermediateDirectories: true); let fd = open(INBOX, O_EVTONLY); if fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0 { exit(0) }; return fd }()
 let ice = NSColor(red: 0.42, green: 0.86, blue: 1, alpha: 1), warm = NSColor(red: 1, green: 0.86, blue: 0.6, alpha: 1)
 typealias Json = [String: Any]
@@ -188,11 +188,16 @@ final class Model {
     var parts: [Part] = [], turn = simd_quatf(angle: 0.35, axis: [1, 0, 0]), spin = SIMD2<Float>(0.25, 0), at = SIMD3<Float>(0, 0, 0), speed = SIMD3<Float>(0, 0, 0)
     var size: Float = 1, wantSize: Float = 1, apart: Float = 1.6, wantApart: Float = 0, born = Date(), leaving = false
     var apartSent: Float = .nan
+    var real: Real?, drift: Float = 0, goal: SIMD3<Float>?
 
     init(_ spec: Json, _ key: String) throws {
-        title = spec["title"] as? String ?? "Model"; self.key = key
+        title = spec["title"] as? String ?? (spec["real"] as? Bool == true ? (spec["file"] as? String).flatMap { Real(URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath)).view["title"] as? String } : nil) ?? "Model"; self.key = key
         var made: [(String, SCNNode, SCNNode, Double)] = []
-        if let file = spec["file"] as? String {
+        if let file = spec["file"] as? String, spec["real"] as? Bool == true {
+            let url = URL(fileURLWithPath: (file as NSString).expandingTildeInPath), look = Real(url)
+            made = look.parts(try SCNScene(url: url, options: [.convertToYUp: true]))
+            real = look
+        } else if let file = spec["file"] as? String {
             let scene = try SCNScene(url: URL(fileURLWithPath: (file as NSString).expandingTildeInPath), options: [.convertToYUp: true])
             scene.rootNode.enumerateHierarchy { n, _ in
                 guard let g = n.geometry?.copy() as? SCNGeometry else { return }
@@ -220,18 +225,21 @@ final class Model {
         guard !made.isEmpty else { throw NSError(domain: "nothing to draw", code: 1) }
         made.forEach { body.addChildNode($0.1) }
         let (lo, hi) = body.boundingBox, c = SCNVector3((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2)
-        let longest = max(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, 0.001), fit = 3.3 / longest
+        let longest = number(real?.view["extent"]).map { CGFloat($0) } ?? max(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, 0.001), fit = 3.3 / longest
         body.scale = SCNVector3(fit, fit, fit)
         body.position = SCNVector3(-c.x * fit, -c.y * fit, -c.z * fit)
+        if real != nil { body.position = SCNVector3Zero }
         root.addChildNode(body)
         for (name, node, spinner, spin) in made {
             let b = node.boundingBox, mid = node.convertPosition(SCNVector3((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, (b.min.z + b.max.z) / 2), to: body)
             var d = SIMD3<Float>(Float(mid.x - c.x), Float(mid.y - c.y), Float(mid.z - c.z))
             if simd_length(d) < Float(longest) * 0.02 { d = [0, Float(longest) * 0.02 * Float(parts.count + 1), 0] }
-            parts.append(Part(name, node, spinner, spin, SCNVector3(d)))
+            parts.append(Part(name, node, spinner, spin, (real?.apart[name]).map(vector) ?? SCNVector3(d)))
         }
+        if let real { real.lights().forEach(body.addChildNode); frame(real) }
         heliosFX(self, spec)
     }
+    func frame(_ r: Real) { turn = r.turn; size = r.size; wantSize = r.size; at = r.at; spin = .zero; drift = 0 }
     func find(_ words: String) -> [Part] {
         let w = words.lowercased()
         let exact = parts.filter { $0.name.lowercased() == w }
@@ -240,6 +248,7 @@ final class Model {
     func reset() {
         leaving = false; speed = .zero; spin = SIMD2<Float>(0.25, 0); at = .zero; turn = simd_quatf(angle: 0.35, axis: [1, 0, 0])
         wantSize = 1; wantApart = 0; born = Date()
+        if let real { frame(real) }
         for p in parts { p.want = 1; p.glow = 1; p.sentGlow = .nan; p.sentFlat = .nan; p.sentScan = .nan; p.neverPlaced = true }
     }
     func step(_ dt: Float, _ held: Bool) {
@@ -249,9 +258,12 @@ final class Model {
             at += speed * dt
             speed *= exp(-(leaving ? 0.2 : 4) * dt)
             if !leaving { at *= SIMD3(repeating: 1) }
-            spin.x += (0.16 - spin.x) * (1 - exp(-1.1 * dt)); spin.y *= exp(-2.2 * dt)
+            var idle: Float = 0.16
+            if let real { drift += dt; idle = real.sway * 0.12 * cos(drift * 0.12) }
+            spin.x += (idle - spin.x) * (1 - exp(-1.1 * dt)); spin.y *= exp(-2.2 * dt)
             turn = simd_quatf(angle: spin.x * dt, axis: [0, 1, 0]) * simd_quatf(angle: spin.y * dt, axis: [1, 0, 0]) * turn
         }
+        if let g = goal { at += (g - at) * (1 - exp(-2.5 * dt)); if simd_distance(at, g) < 0.005 || held { goal = nil } }
         root.simdPosition = at; root.simdOrientation = turn.normalized; root.simdScale = SIMD3(repeating: size)
         let age = Float(Date().timeIntervalSince(born)), scan: Float = age < 2.6 ? -1.8 + age * 1.5 : -9
         let moved = apart != apartSent
@@ -282,14 +294,38 @@ final class Info: ObservableObject {
 let info = Info()
 var nextPanel = 0
 
-final class Stage: SCNView {
+final class Stage: SCNView, SCNSceneRendererDelegate {
+    var discovery: Discovery?
+    var viewSize: SIMD2<Float> { SIMD2(Float(bounds.width), Float(bounds.height)) }
     var model: Model?, old: [Model] = [], held = false, last = Date(), moved = false
     var tracks: [(Date, SIMD2<Float>)] = []
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     var perPoint: Float { 2 * 5.2 * tan(Float(22.5) * .pi / 180) / Float(max(1, bounds.height)) }
 
+    func discover() {
+        if let d = discovery { d.reset(); play("open"); return }
+        dismiss([2.5, 0.4, 0])
+        let d = Discovery(); d.screen = viewSize; d.step(0)
+        discovery = d; scene!.rootNode.addChildNode(d.root)
+        floor.isHidden = false
+        info.title = ""; info.label = ""
+        play("open")
+    }
+    func endDiscovery() {
+        guard let d = discovery else { return }
+        d.silence(); d.root.removeFromParentNode(); discovery = nil
+        found.on = false
+    }
+    func mouseCursor(_ e: NSEvent, down: Bool, pressed: Bool = false, released: Bool = false) {
+        let p = convert(e.locationInWindow, from: nil), at = SIMD2(Float(p.x), Float(p.y))
+        var v = SIMD2<Float>()
+        if released { v = velocity } else if !pressed, let last = discovery?.cursors[2]?.at { track(at - last) }
+        discovery?.screen = viewSize
+        discovery?.apply([Cursor(id: 2, at: at, down: down, pressed: pressed, released: released, velocity: v)])
+    }
     func show(_ m: Model) {
+        endDiscovery()
         if let live = model, live.key == m.key, !live.leaving {
             live.reset()
             for p in live.parts where p.sentHidden { p.node.isHidden = false; p.sentHidden = false }
@@ -299,16 +335,46 @@ final class Stage: SCNView {
         dismiss([2.5, 0.4, 0])
         model = m
         scene!.rootNode.addChildNode(m.root)
+        film(m.real)
         info.title = m.title; info.label = ""
         play("open")
+    }
+    var filming = false, drawnFrames = 0, counted = Date(), rate = 0.0
+    func film(_ real: Real?) {
+        guard filming || real != nil else { return }
+        filming = real != nil
+        Real.stage(real, scene!, eye.camera!)
+        delegate = filming ? self : nil
+        floor.isHidden = filming; motes.isHidden = filming
+    }
+    func renderer(_ renderer: SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
+        drawnFrames += 1
+        let span = Date().timeIntervalSince(counted)
+        if span >= 1 { rate = Double(drawnFrames) / span; drawnFrames = 0; counted = Date() }
     }
     func dismiss(_ way: SIMD3<Float>) {
         guard let m = model else { return }
         m.leaving = true; m.speed = way; m.wantSize = m.size * 0.55
         old.append(m); model = nil
         info.title = ""; info.label = ""
-        play("whoosh"); world.want = 1
+        if m.real != nil { film(nil) }
+        play("whoosh")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { m.root.removeFromParentNode(); self.old.removeAll { $0 === m } }
+    }
+    /// Flies in until the named part fills the middle; "" goes back.
+    func focus(_ name: String) -> Bool {
+        guard let m = model else { return false }
+        if name.isEmpty { if let r = m.real { m.wantSize = r.size; m.goal = r.at } else { m.wantSize = 1; m.goal = .zero }; return true }
+        guard let p = m.find(name).first else { return false }
+        let (lo, hi) = p.node.boundingBox
+        var spot = p.node.presentation.convertPosition(SCNVector3((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2), to: m.root)
+        // a ring is all around the sun: go to the side of it nearest the eye
+        let flat = max(hi.x - lo.x, hi.z - lo.z)
+        if abs(spot.x) + abs(spot.z) < 0.05 && flat > 8 { spot = m.body.convertPosition(SCNVector3(0, 0, flat * 0.45), to: m.root) }
+        let size = min(5, (m.real?.size ?? 1) * 2)
+        m.wantSize = size; m.goal = SIMD3(0, 0, 1.2) - m.turn.act(SIMD3(Float(spot.x), Float(spot.y), Float(spot.z)) * size)
+        info.label = p.name
+        return true
     }
     func highlight(_ name: String) -> Bool {
         guard let m = model else { return false }
@@ -325,7 +391,7 @@ final class Stage: SCNView {
         return !found.isEmpty
     }
     func part(at point: NSPoint) -> Part? {
-        for hit in hitTest(point, options: [.searchMode: SCNHitTestSearchMode.all.rawValue]) {
+        for hit in hitTest(point, options: [.searchMode: SCNHitTestSearchMode.all.rawValue, .categoryBitMask: 1]) {
             var n: SCNNode? = hit.node
             while let c = n { if let p = model?.parts.first(where: { $0.node === c && $0.want > 0.1 }) { return p }; n = c.parent }
         }
@@ -336,15 +402,18 @@ final class Stage: SCNView {
 
     override func mouseDown(with e: NSEvent) {
         window?.makeKey()
+        if discovery != nil { tracks = []; mouseCursor(e, down: true, pressed: true); return }
         moved = false; tracks = []
         if e.clickCount == 2 { let p = part(at: convert(e.locationInWindow, from: nil)); _ = highlight(p?.name == info.label ? "" : p?.name ?? ""); return }
         held = model != nil
     }
-    override func mouseDragged(with e: NSEvent) { drag(SIMD2(Float(e.deltaX), Float(e.deltaY)), move: e.modifierFlags.contains(.shift)) }
-    override func rightMouseDown(with e: NSEvent) { held = model != nil; tracks = [] }
+    override func mouseMoved(with e: NSEvent) { if discovery != nil { mouseCursor(e, down: false) } }
+    override func updateTrackingAreas() { super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea); addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeAlways], owner: self)) }
+    override func mouseDragged(with e: NSEvent) { if discovery != nil { mouseCursor(e, down: true); return }; drag(SIMD2(Float(e.deltaX), Float(e.deltaY)), move: e.modifierFlags.contains(.shift)) }
+    override func rightMouseDown(with e: NSEvent) { if discovery != nil { return }; held = model != nil; tracks = [] }
     override func rightMouseDragged(with e: NSEvent) { drag(SIMD2(Float(e.deltaX), Float(e.deltaY)), move: true) }
     override func rightMouseUp(with e: NSEvent) { release(moving: true) }
-    override func mouseUp(with e: NSEvent) { release(moving: e.modifierFlags.contains(.shift)) }
+    override func mouseUp(with e: NSEvent) { if discovery != nil { mouseCursor(e, down: false, released: true); return }; release(moving: e.modifierFlags.contains(.shift)) }
     func drag(_ d: SIMD2<Float>, move: Bool) {
         guard let m = model, held else { return }
         moved = true; track(d)
@@ -357,19 +426,22 @@ final class Stage: SCNView {
         let v = velocity
         if moving {
             let w = SIMD3(v.x, -v.y, 0) * perPoint
-            if simd_length(w) > 4 { dismiss(w) } else { m.speed = w }
+            if simd_length(w) > 4 && m.real == nil { dismiss(w) } else { m.speed = w }
         } else { m.spin = v * 0.006 }
     }
     override func scrollWheel(with e: NSEvent) { zoom(Float(exp(e.scrollingDeltaY * (e.hasPreciseScrollingDeltas ? 0.004 : 0.06)))) }
     override func magnify(with e: NSEvent) { zoom(Float(1 + e.magnification)) }
-    func zoom(_ f: Float) { if let m = model { m.wantSize = max(0.15, min(5, m.wantSize * f)) } }
+    func zoom(_ f: Float) { if let d = discovery { d.wantScale = max(0.55, min(2.2, d.wantScale * f)) }; if let m = model { m.wantSize = max(0.15, min(5, m.wantSize * f)) } }
     func size(_ s: Float) { if let m = model { m.wantSize = max(0.15, min(5, s)) } }
-    override func keyDown(with e: NSEvent) { if e.keyCode == 53 { closeLab() } else { super.keyDown(with: e) } }
+    override func keyDown(with e: NSEvent) {
+        if let d = discovery, e.keyCode == 15 { d.reset(); return }
+        if let d = discovery, e.keyCode == 6 { d.restoreLast(); return }
+        if e.keyCode == 53 { closeLab() } else { super.keyDown(with: e) } }
     func tick() {
         let dt = Float(min(0.12, Date().timeIntervalSince(last)))
         last = Date()
         model?.step(dt, held || hands.holding); old.forEach { $0.step(dt, false) }
-        if home { world.step(dt, self) }
+        discovery?.step(dt)
     }
 }
 
@@ -380,10 +452,11 @@ struct Panels: View {
     func rich(_ s: String) -> Text { Text((try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)) }
     var body: some View {
         ZStack(alignment: .topLeading) {
+            DiscoveryHUD()
             VStack(alignment: .leading, spacing: 6) {
                 Text(i.title.uppercased()).font(.system(size: 30, weight: .thin)).tracking(7).foregroundStyle(blue)
                 if !i.label.isEmpty { Text(i.label).font(.system(size: 20, weight: .light)).foregroundStyle(.white) }
-                if !i.hands.isEmpty { Text(i.hands).font(.system(size: 13)).foregroundStyle(blue.opacity(0.7)) }
+                if !i.hands.isEmpty && !found.on { Text(i.hands).font(.system(size: 13)).foregroundStyle(blue.opacity(0.7)) }
             }.padding(56)
             HStack(alignment: .top) {
                 Spacer()
@@ -454,9 +527,11 @@ final class Hands: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     var session: AVCaptureSession?, holding = false
     var before: [SIMD2<Float>] = [], spread: Float = 0, palm: SIMD2<Float>?, palmAt = 0.0, lastThrow = -1e9
     var core = Core(), beforeAt = 0.0, asking = false, camera = ""
+    var frames = 0, sighted = 0, took = 0.0, lag = 0.0, since = Date(), measured = ""
     let queue = DispatchQueue(label: "hands", qos: .userInteractive), ask = VNDetectHumanHandPoseRequest()
 
     func start() {
+        if testing { return }
         guard session == nil, !asking else { return }
         asking = true
         info.hands = "카메라 권한을 기다리는 중"
@@ -465,7 +540,8 @@ final class Hands: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     func run() {
         guard session == nil else { return }
         let found = AVCaptureDevice.DiscoverySession(deviceTypes: [.continuityCamera, .external, .builtInWideAngleCamera], mediaType: .video, position: .unspecified).devices
-        guard let camera = found.first(where: { $0.deviceType == .external }) ?? found.first(where: { $0.deviceType == .continuityCamera }) ?? found.first, let input = try? AVCaptureDeviceInput(device: camera) else { info.hands = "쓸 수 있는 카메라가 없습니다"; return }
+        // The MacBook's own camera first: it faces the person, a phone or desk camera often does not.
+        guard let camera = found.first(where: { $0.deviceType == .builtInWideAngleCamera }) ?? found.first(where: { $0.deviceType == .external }) ?? found.first, let input = try? AVCaptureDeviceInput(device: camera) else { info.hands = "쓸 수 있는 카메라가 없습니다"; return }
         let s = AVCaptureSession(), out = AVCaptureVideoDataOutput()
         s.sessionPreset = s.canSetSessionPreset(.hd1280x720) ? .hd1280x720 : .vga640x480
         guard s.canAddInput(input), s.canAddOutput(out) else { info.hands = "카메라를 열 수 없습니다"; return }
@@ -492,21 +568,46 @@ final class Hands: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     func stop() { let s = session; session = nil; asking = false; holding = false; core.reset(); before = []; spread = 0; palm = nil; beforeAt = 0; palmAt = 0; info.hands = ""; queue.async { s?.stopRunning() } }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        let asked = CACurrentMediaTime()
         try? VNImageRequestHandler(cmSampleBuffer: buffer, orientation: .up).perform([ask])
-        var obs: [Core.Obs] = []
+        let answered = CACurrentMediaTime()
+        var obs: [Core.Obs] = [], pointers: [PinchHand] = []
         let aspect = CMSampleBufferGetImageBuffer(buffer).map { Float(CVPixelBufferGetWidth($0)) / Float(CVPixelBufferGetHeight($0)) } ?? 16 / 9
         for hand in ask.results ?? [] {
             guard let p = try? hand.recognizedPoints(.all), let thumb = p[.thumbTip], let index = p[.indexTip], let wrist = p[.wrist], let knuckle = p[.middleMCP],
-                  let middle = p[.middleTip], min(thumb.confidence, index.confidence) > 0.3, min(wrist.confidence, knuckle.confidence) > 0.2 else { continue }
+                  let middle = p[.middleTip] ?? p[.middleMCP], min(thumb.confidence, index.confidence) > 0.3, min(wrist.confidence, knuckle.confidence) > 0.2 else { continue }
             func at(_ q: VNRecognizedPoint) -> SIMD2<Float> { [Float(1 - q.location.x) * aspect, Float(q.location.y)] }
             var size = max(0.03, simd_distance(at(wrist), at(knuckle)))
             if let i = p[.indexMCP], let l = p[.littleMCP], min(i.confidence, l.confidence) > 0.2 { size = max(size, 1.4 * simd_distance(at(i), at(l))) }
             let gap = simd_distance(at(thumb), at(index))
+            // the index knuckle stays put while the fingers close, so pinching does not nudge the cursor
+            let still = p[.indexMCP].flatMap { $0.confidence > 0.2 ? at($0) : nil } ?? at(knuckle)
+            pointers.append(PinchHand(at: [still.x / aspect, still.y], ratio: gap / size))
             obs.append(Core.Obs(tip: (at(thumb) + at(index)) / 2, ratio: gap / size, open: simd_distance(at(middle), at(wrist)) > size * 1.6 ? at(knuckle) : nil))
         }
         let stamp = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(buffer)), now = stamp.isFinite && stamp > 0 ? stamp : Date().timeIntervalSince1970
         let pinches = core.step(obs, now), palm = obs.compactMap(\.open).first
-        DispatchQueue.main.async { self.act(pinches, palm, now) }
+        note(answered - asked, CACurrentMediaTime() - CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(buffer)), !obs.isEmpty)
+        DispatchQueue.main.async {
+            guard self.session != nil else { return }
+            if let d = stage.discovery { d.see(pointers, now, stage.viewSize) } else { self.act(pinches, palm, now) }
+        }
+    }
+    /// Every two seconds: frames, share with a hand, Vision time and age of the frame, shown and logged.
+    func note(_ vision: Double, _ age: Double, _ seen: Bool) {
+        frames += 1; sighted += seen ? 1 : 0; took += vision; lag += age
+        let span = Date().timeIntervalSince(since)
+        guard span >= 2 else { return }
+        let line = String(format: "%.0f fps, 손 보임 %d%%, 인식 %.0f ms, 지연 %.0f ms", Double(frames) / span, sighted * 100 / frames, took / Double(frames) * 1000, lag / Double(frames) * 1000)
+        frames = 0; sighted = 0; took = 0; lag = 0; since = Date()
+        DispatchQueue.main.async {
+            guard self.session != nil else { return }
+            self.measured = line
+            info.hands = "손 인식 중 (\(self.camera)) · \(line)"
+            let path = HOME + "/hands.log"
+            if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+            if let log = FileHandle(forWritingAtPath: path) { _ = log.seekToEndOfFile(); log.write("\(Int(Date().timeIntervalSince1970)) \(self.camera): \(line)\n".data(using: .utf8)!); try? log.close() }
+        }
     }
     func act(_ pinches: [SIMD2<Float>], _ open: SIMD2<Float>?, _ now: Double) {
         let dt = Float(max(1 / 120, min(0.2, beforeAt > 0 ? now - beforeAt : 1.0 / 30)))
@@ -525,10 +626,10 @@ final class Hands: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             m.turn = simd_quatf(angle: d.x * 3.4, axis: [0, 1, 0]) * simd_quatf(angle: -d.y * 3.4, axis: [1, 0, 0]) * m.turn
             m.spin = simd_clamp(v * 2, SIMD2<Float>(-6, -6), SIMD2<Float>(6, 6))
         }
-        if pinches.count != before.count { play("tick"); info.hands = "손 인식 중 (\(camera)) · 핀치 \(pinches.count)" }
+        if pinches.count != before.count { play("tick"); info.hands = "손 인식 중 (\(camera)) · 핀치 \(pinches.count) · \(measured)" }
         holding = !pinches.isEmpty; before = pinches
         if let o = open, pinches.isEmpty {
-            if let p = palm, now - palmAt > 0, now - palmAt < 0.2, abs(o.x - p.x) / Float(now - palmAt) > 2.6, now - lastThrow > 1.2 { lastThrow = now; stage.dismiss([(o.x - p.x) / Float(now - palmAt) * 2, 0, 0]) }
+            if let p = palm, now - palmAt > 0, now - palmAt < 0.2, abs(o.x - p.x) / Float(now - palmAt) > 2.6, now - lastThrow > 1.2 && m.real == nil { lastThrow = now; stage.dismiss([(o.x - p.x) / Float(now - palmAt) * 2, 0, 0]) }
             palm = o; palmAt = now
         } else { palm = nil }
     }
@@ -539,10 +640,16 @@ let hands = Hands()
 final class Glass: NSPanel { override var canBecomeKey: Bool { true } }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let area = NSScreen.screens[0].frame
+/// The external monitor under the pointer, else any external one, else the built-in display.
+func stageScreen() -> NSScreen {
+    let outside = NSScreen.screens.filter { CGDisplayIsBuiltin(($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0) == 0 }
+    return outside.first { $0.frame.contains(NSEvent.mouseLocation) } ?? outside.first ?? NSScreen.screens[0]
+}
+let area = stageScreen().frame
 let window = Glass(contentRect: area, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
 window.isOpaque = false; window.backgroundColor = .clear; window.hasShadow = false; window.hidesOnDeactivate = false; window.alphaValue = 0
 let testing = ProcessInfo.processInfo.environment["JARVIS_LAB_TEST"] != nil
+let headless = ProcessInfo.processInfo.environment["JARVIS_LAB_TEST"] == "headless"
 func canonical(_ spec: Json) -> String {
     let keys = spec.keys.sorted()
     var out = ""
@@ -561,22 +668,20 @@ window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 let root = NSVisualEffectView(frame: NSRect(origin: .zero, size: area.size))
 root.material = .hudWindow; root.blendingMode = .behindWindow; root.state = .active; root.appearance = NSAppearance(named: .darkAqua)
 let shade = NSView(frame: root.bounds)
-shade.wantsLayer = true; shade.layer!.backgroundColor = NSColor(red: 0.0, green: 0.015, blue: 0.035, alpha: 0.8).cgColor
+shade.wantsLayer = true; shade.layer!.backgroundColor = NSColor(red: 0.0, green: 0.012, blue: 0.03, alpha: 0.8).cgColor
 let stage = Stage(frame: root.bounds, options: nil)
 stage.scene = SCNScene(); stage.backgroundColor = .clear; stage.antialiasingMode = .multisampling4X; stage.wantsLayer = true; stage.rendersContinuously = true; stage.preferredFramesPerSecond = 60
 let eye = SCNNode()
 eye.camera = SCNCamera(); eye.camera!.fieldOfView = 45; eye.camera!.zNear = 0.01; eye.camera!.zFar = 200; eye.position = SCNVector3(0, 0, 5.2)
 stage.scene!.rootNode.addChildNode(eye)
-let floor = SCNNode()
+let floor = SCNNode(), motes = SCNNode()
 stage.scene!.rootNode.addChildNode(floor)
-let world = World()
-stage.scene!.rootNode.addChildNode(world.root)
-world.root.isHidden = true
+stage.scene!.rootNode.addChildNode(motes)
 do {
     var p: [SCNVector3] = []
     for i in -24...24 { let x = CGFloat(i) * 0.5; p += [SCNVector3(x, -1.75, -12), SCNVector3(x, -1.75, 4), SCNVector3(-12, -1.75, x), SCNVector3(12, -1.75, x)] }
     floor.addChildNode(SCNNode(geometry: strokes(p, (0..<Int32(p.count)).map { $0 }, ice, 0.10)))
-    stage.scene!.rootNode.addChildNode(SCNNode(geometry: dust((0..<900).map { _ in SCNVector3(CGFloat.random(in: -9...9), .random(in: -2...4), .random(in: -9...2)) }, ice, 0.01, 0.35)))
+    motes.addChildNode(SCNNode(geometry: dust((0..<900).map { _ in SCNVector3(CGFloat.random(in: -9...9), .random(in: -2...4), .random(in: -9...2)) }, ice, 0.01, 0.35)))
 }
 final class Overlay: NSHostingView<Panels> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -586,32 +691,22 @@ final class Overlay: NSHostingView<Panels> {
         return live.contains { hot[$0]?.contains(at) == true } ? super.hitTest(p) : nil
     }
 }
-final class Through: NSView { override func hitTest(_ point: NSPoint) -> NSView? { nil } }
 let overlay = Overlay(rootView: Panels())
 overlay.frame = root.bounds
 root.addSubview(shade); root.addSubview(stage); root.addSubview(overlay)
 window.contentView = root
 
-world.face.frame = root.bounds
-let tags = Through(frame: root.bounds); tags.wantsLayer = true; tags.layer = world.face
-root.addSubview(tags, positioned: .below, relativeTo: overlay)
-let behind = testing ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1) : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) - 1)
-let front: NSWindow.Level = testing ? behind : .mainMenu
-var home = false, up = false
+var up = false
 func settle() {
-    world.root.isHidden = !home; floor.isHidden = home
-    world.want = stage.model == nil ? 1 : 0.12
-    window.level = up ? front : behind
-    window.ignoresMouseEvents = !up
+    floor.isHidden = stage.filming
     info.up = up
     pace()
-    shade.layer!.backgroundColor = NSColor(red: 0.0, green: 0.012, blue: 0.03, alpha: home ? 1 : 0.8).cgColor
 }
 var ticker: Timer?, frames = 0
-let refresh = max(1, NSScreen.screens.first?.maximumFramesPerSecond ?? 60)
+var refresh = max(1, stageScreen().maximumFramesPerSecond)
 func pace() {
-    let seen = window.isVisible && (up || testing || window.occlusionState.contains(.visible)), want = up ? refresh : seen ? 10 : 0
-    world.star.watch(home && want > 0)
+    if headless { return }
+    let want = up ? refresh : 0
     guard want != frames || ticker == nil else { return }
     frames = want
     ticker?.invalidate()
@@ -619,25 +714,33 @@ func pace() {
     stage.preferredFramesPerSecond = max(1, want)
     stage.rendersContinuously = want > 0
 }
-NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main) { _ in pace() }
 var closing = false
-func openLab() {
+func place() {
+    let screen = stageScreen()
+    refresh = max(1, screen.maximumFramesPerSecond)
+    window.setFrame(screen.frame, display: true)
+    [shade, stage, overlay].forEach { $0.frame = root.bounds }
+}
+func openLab(move: Bool = false) {
+    let away = move || !up
     closing = false; up = true; settle()
-    if !window.isVisible { window.setFrame(NSScreen.screens[0].frame, display: true); [shade, stage, overlay].forEach { $0.frame = root.bounds }; window.orderFrontRegardless() }
+    if !window.isVisible || away && window.frame != stageScreen().frame { place() }
+    if !window.isVisible && !headless { window.orderFrontRegardless() }
     if !testing { window.makeKey() }
     NSAnimationContext.runAnimationGroup { $0.duration = 0.35; window.animator().alphaValue = 1 }
 }
 func closeLab() {
+    if headless { app.terminate(nil) }
     guard window.isVisible, !closing else { return }
-    hands.stop(); stage.dismiss([0, 0, -6]); info.panels = []
-    if home { up = false; settle(); return }
+    hands.stop(); stage.endDiscovery(); stage.dismiss([0, 0, -6]); info.panels = []
     closing = true
     NSAnimationContext.runAnimationGroup({ $0.duration = 0.4; window.animator().alphaValue = 0 }) { if closing { app.terminate(nil) } }
 }
 
 let anything: (Any) -> Bool = { _ in true }, truth: (Any) -> Bool = { $0 is Bool }, word: (Any) -> Bool = { $0 is String }, amount: (Any) -> Bool = { number($0) != nil }, object: (Any) -> Bool = { $0 is Json }
-let ORDERS: [String: (Any) -> Bool] = ["close": anything, "restore": anything, "dismiss": anything, "clear": anything, "show": anything, "home": truth, "hands": truth, "world": object, "panel": object, "planet": object,
-    "highlight": word, "photo": word, "explode": amount, "scale": amount, "spin": amount, "remove": { $0 is String || $0 is [String] }]
+let ORDERS: [String: (Any) -> Bool] = ["close": anything, "restore": anything, "dismiss": anything, "clear": anything, "show": anything, "hands": truth, "panel": object, "planet": object,
+    "focus": word,
+    "highlight": word, "photo": word, "see": object, "explode": amount, "scale": amount, "spin": amount, "remove": { $0 is String || $0 is [String] }]
 func obey(_ o: Json) -> String {
     var trouble: [String] = []
     for (key, value) in o {
@@ -645,32 +748,27 @@ func obey(_ o: Json) -> String {
         guard fits(value) else { return "wrong value for \(key)" }
     }
     if o["close"] != nil { closeLab(); return "closed" }
-    if let v = o["home"] as? Bool {
-        home = v
-        if !v && !up { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { if !up && !home { app.terminate(nil) } } }
-        settle()
-        if v && !window.isVisible { window.orderFrontRegardless(); NSAnimationContext.runAnimationGroup { $0.duration = 1.2; window.animator().alphaValue = 1 } }
-    }
-    if let w = o["world"] as? Json { world.set(w) }
-    if Set(o.keys).isSubset(of: ["home", "world", "photo"]) { photo(o); return "ok" }
-    openLab()
+    if Set(o.keys).isSubset(of: ["photo"]) { photo(o); return "ok" }
+    if let v = o["see"] as? Json { openLab(); return see(v, o) }
+    openLab(move: o["show"] != nil)
     if let s = o["show"] {
         let named = (s as? String)?.lowercased()
         let spec: Json? = named == "expo" ? expo() : named == "atom" || named == "element" ? atom() : named == "reactor" ? reactor() : named == "helios" ? helios() : s as? Json
         do {
-            if let spec {
-                let key = named ?? ((spec["file"] as? String).map { (($0 as NSString).expandingTildeInPath) + "\u{1}" + String((try? FileManager.default.attributesOfItem(atPath: ($0 as NSString).expandingTildeInPath)[.modificationDate] as? Date ?? Date.distantPast)?.timeIntervalSince1970 ?? 0) } ?? canonical(spec))
+            if named == "discover" { stage.discover() }
+            else if let spec {
+                let key = named ?? ((spec["file"] as? String).map { (($0 as NSString).expandingTildeInPath) + "\u{1}" + String((try? FileManager.default.attributesOfItem(atPath: ($0 as NSString).expandingTildeInPath)[.modificationDate] as? Date ?? Date.distantPast)?.timeIntervalSince1970 ?? 0) + (spec["real"] as? Bool == true ? "\u{1}real" : "") } ?? canonical(spec))
                 stage.show(try Model(spec, key))
             } else { trouble.append("no such model: \(s). Give {title, parts} or expo, atom, reactor") }
         } catch { trouble.append("could not show it: \(error.localizedDescription)") }
     }
     if let v = o["highlight"] as? String, !stage.highlight(v) { trouble.append("no part called \(v)") }
     if let v = o["remove"] { for n in (v as? [String]) ?? [v as? String ?? ""] where !stage.remove(n) { trouble.append("no part called \(n)") } }
-    if o["restore"] != nil { stage.model?.parts.forEach { $0.want = 1 }; info.label = "" }
+    if o["restore"] != nil { stage.discovery?.reset(); stage.model?.parts.forEach { $0.want = 1 }; info.label = "" }
     if let v = number(o["explode"]) { stage.model?.wantApart = Float(max(0, min(3, v))); play("whoosh") }
     if let v = number(o["scale"]) { stage.size(Float(v)) }
     if let v = number(o["spin"]) { stage.model?.spin.x = Float(v) }
-    if o["dismiss"] != nil { stage.dismiss([5, 0.6, 0]) }
+    if o["dismiss"] != nil { stage.endDiscovery(); stage.dismiss([5, 0.6, 0]) }
     if let p = o["panel"] as? Json {
         let title = p["title"] as? String ?? "", text = p["text"] as? String ?? ""
         if let at = info.panels.firstIndex(where: { $0.title == title && $0.text == text }) {
@@ -678,14 +776,47 @@ func obey(_ o: Json) -> String {
         } else { info.panels = Array((info.panels + [(id: nextPanel, title: title, text: text)]).suffix(4)); nextPanel += 1 }
         play("tick")
     }
-    if o["clear"] != nil { info.panels = []; stage.dismiss([5, 0.6, 0]) }
+    if o["clear"] != nil { info.panels = []; stage.endDiscovery(); stage.dismiss([5, 0.6, 0]) }
+    if let v = o["focus"] as? String, !stage.focus(v) { trouble.append("no part called \(v)") }
     if let p = o["planet"] as? Json { trouble += planetShow(p) }
     if let h = o["hands"] as? Bool { h ? hands.start() : hands.stop() }
     photo(o); settle()
     let names = stage.model.map { m in Array(NSOrderedSet(array: m.parts.filter { $0.want > 0 }.map(\.name))) as! [String] } ?? []
-    return (trouble.isEmpty ? "ok" : trouble.joined(separator: "; ")) + (stage.model.map { " | \($0.title): " + names.prefix(40).joined(separator: ", ") } ?? "")
+    return (trouble.isEmpty ? "ok" : trouble.joined(separator: "; ")) + (stage.model.map { " | \($0.title): " + names.prefix(40).joined(separator: ", ") } ?? "") + (stage.discovery.map { " | " + $0.status } ?? "") + (info.hands.isEmpty ? "" : " | " + info.hands) + (stage.filming ? String(format: " | %.0f fps", stage.rate) : "")
+}
+/// Test builds only: feeds made-up hands through the same path as the camera, at 30 frames a second of its own clock.
+var fed = 0.0
+func see(_ v: Json, _ o: Json) -> String {
+    guard testing, let d = stage.discovery else { return "only in a test, with discover shown" }
+    let pointers = (v["hands"] as? [Json] ?? []).map { h -> PinchHand in let a = numbers(h["at"]) + [0.5, 0.5]; return PinchHand(at: [Float(a[0]), Float(a[1])], ratio: Float(number(h["ratio"]) ?? 1)) }
+    for _ in 0..<Int(number(v["frames"]) ?? 0) { fed += 1.0 / 30; d.see(pointers, fed, stage.viewSize); d.step(1.0 / 30) }
+    for m in v["mouse"] as? [Json] ?? [] {
+        let a = numbers(m["at"]) + [0, 0], kind = m["kind"] as? String ?? "move"
+        let type: NSEvent.EventType = kind == "down" ? .leftMouseDown : kind == "up" ? .leftMouseUp : kind == "drag" ? .leftMouseDragged : .mouseMoved
+        guard let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: a[0], y: a[1]), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { continue }
+        kind == "down" ? stage.mouseDown(with: e) : kind == "up" ? stage.mouseUp(with: e) : kind == "drag" ? stage.mouseDragged(with: e) : stage.mouseMoved(with: e)
+        d.step(1.0 / 30)
+    }
+    for _ in 0..<Int((number(v["wait"]) ?? 0) * 30) { d.step(1.0 / 30) }
+    photo(o)
+    var out = d.probe; out["screen"] = [stage.viewSize.x, stage.viewSize.y]
+    return String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!
+}
+func offscreen(_ path: String) {
+    let size = stage.bounds.size, renderer = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
+    renderer.scene = stage.scene; renderer.pointOfView = eye
+    let picture = renderer.snapshot(atTime: 1, with: size, antialiasingMode: .multisampling4X)
+    let over = MainActor.assumeIsolated { ImageRenderer(content: DiscoveryHUD().frame(width: size.width, height: size.height).environment(\.colorScheme, .dark)).nsImage }
+    let canvas = NSImage(size: size, flipped: false) { rect in
+        NSColor(red: 0.0, green: 0.015, blue: 0.035, alpha: 1).setFill(); rect.fill()
+        picture.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+        over?.draw(in: rect)
+        return true
+    }
+    if let tiff = canvas.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: path)) }
 }
 func photo(_ o: Json) {
+    if headless { if let path = o["photo"] as? String { offscreen(path) }; return }
     if let path = o["photo"] as? String { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { if let png = NSBitmapImageRep(data: stage.snapshot().tiffRepresentation!)?.representation(using: .png, properties: [:]) { try? png.write(to: URL(fileURLWithPath: path)) } } }
 }
 try? FileManager.default.createDirectory(atPath: INBOX, withIntermediateDirectories: true)
@@ -701,7 +832,7 @@ func readOrders() {
         let answer = (try? JSONSerialization.jsonObject(with: data) as? Json).map(obey) ?? "not a JSON object"
         try? answer.write(toFile: HOME + "/out/" + f, atomically: true, encoding: .utf8)
     }
-    if !window.isVisible && Date().timeIntervalSince(began) > 20 { app.terminate(nil) }
+    if !headless && !window.isVisible && Date().timeIntervalSince(began) > 20 { app.terminate(nil) }
 }
 let inbox = DispatchSource.makeFileSystemObjectSource(fileDescriptor: open(INBOX, O_EVTONLY), eventMask: .write, queue: .main)
 inbox.setEventHandler { readOrders() }

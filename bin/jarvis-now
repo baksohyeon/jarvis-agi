@@ -8,14 +8,60 @@ import calendar, json, os, subprocess, sys, time
 
 
 until = time.monotonic() + 2
+KEPT = ("id", "title", "status", "due_at", "defer_until")
 
 
 def bd(*args):
     return json.loads(subprocess.run(["bd", "-C", sys.argv[1], *args, "--json", "--limit", "0"], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=max(until - time.monotonic(), 0.05), check=True).stdout)
 
 
+def mark():
+    beads = os.path.join(sys.argv[1], ".beads")
+    seen = []
+    for name in ("metadata.json", "config.yaml"):
+        with open(os.path.join(beads, name)) as f:
+            seen.append(f.read())
+    if json.loads(seen[0])["dolt_mode"] != "embedded":
+        raise ValueError
+    files = sorted(os.path.join(folder, name) for folder, _, names in os.walk(os.path.join(beads, "embeddeddolt")) for name in names)
+    if not files:
+        raise ValueError
+    for path in files:
+        with open(path, "rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(size - 512, 0))
+            seen.append([path, size, f.read().hex()])
+    return seen
+
+
+def remembered(seen):
+    try:
+        with open(sys.argv[3]) as f:
+            kept = json.load(f)
+        if seen and kept["mark"] == seen and kept["from"] <= time.time() < kept["until"]:
+            return kept["ready"], kept["list"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+
+def remember(seen, began, *lists):
+    try:
+        wakes = [when(row, "defer_until") for rows in lists for row in rows if row.get("defer_until")]
+        kept = [[{k: row[k] for k in KEPT if k in row} for row in rows] for rows in lists]
+        draft = "%s.%d" % (sys.argv[3], os.getpid())
+        with open(draft, "w") as f:
+            json.dump({"mark": seen, "from": began, "until": min([w for w in wakes if w > began - 1] + [began + 86400]), "ready": kept[0], "list": kept[1]}, f)
+        os.replace(draft, sys.argv[3])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+
+def when(row, key):
+    return calendar.timegm(time.strptime(row[key].split(".")[0].rstrip("Z"), "%Y-%m-%dT%H:%M:%S"))
+
+
 def due(row):
-    return calendar.timegm(time.strptime(row["due_at"].split(".")[0].rstrip("Z"), "%Y-%m-%dT%H:%M:%S")) if row.get("due_at") else None
+    return when(row, "due_at") if row.get("due_at") else None
 
 
 def late(row):
@@ -34,10 +80,19 @@ def named(row, waits=False):
 
 
 try:
-    now = bd("ready")
+    began = time.time()
+    try:
+        seen = mark()
+    except (OSError, ValueError, KeyError, TypeError):
+        seen = None
+    known = remembered(seen)
+    now = known[0] if known else bd("ready")
     rest, unread = [], ""
     try:
-        others = [row for row in bd("list") if row["id"] not in {row["id"] for row in now}]
+        every = known[1] if known else bd("list")
+        if seen and not known:
+            remember(seen, began, now, every)
+        others = [row for row in every if row["id"] not in {row["id"] for row in now}]
         now += [row for row in others if row["status"] == "in_progress"]
         rest = [row for row in others if row["status"] != "in_progress"]
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -70,7 +125,7 @@ else:
         print(full)
     else:
         print("none")
-' "$store" "$store.said" 2>/dev/null | tr -d '"\\\000-\037')
+' "$store" "$store.said" "$store.read" 2>/dev/null | tr -d '"\\\000-\037')
 [ -e "$store/backup-failed" ] && errands="${errands:-UNREADABLE} Errand backup FAILED: tell the boss once to run bin/setup"
 facts=$(tr -d '"\\\n\t' < "$HOME/.local/share/jarvis-tts/now.txt" 2>/dev/null)
 printf '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"Facts now: %s. Battery %s. Free disk %s. %s Open errands: %s"}}\n' \

@@ -1,7 +1,6 @@
 import ast, json, os, random, re, shlex, subprocess, sys, tempfile, threading, time, uuid, difflib, unicodedata, shutil
-from typing import NamedTuple
-import jarvis_acp, jarvis_approve, jarvis_desk, jarvis_gate, jarvis_memory, jarvis_seal, jarvis_spare, jarvis_state
-from jarvis_state import Turn
+import jarvis_acp, jarvis_approve, jarvis_desk, jarvis_gate, jarvis_seal, jarvis_spare, jarvis_state
+from jarvis_state import AgentQuestion, BrainQuestion, NoCard, Request, Turn, Written
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 HOME = os.path.dirname(HERE)
@@ -38,7 +37,6 @@ PERSONA = os.path.expanduser("~/.local/share/jarvis-tts/persona.md")
 ERRANDS = os.path.expanduser("~/.local/share/jarvis-tts/beads")
 errands_seen, errands_reading = {}, threading.Lock()
 AWAY_SECONDS = 600
-PERSONA = os.path.expanduser("~/.local/share/jarvis-tts/persona.md")
 LAB = os.path.join(HOME, "bin", "lab")
 SETTINGS = json.dumps({
     "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": shlex.quote(os.path.join(HERE, "jarvis-now")), "timeout": 3}]}],
@@ -75,8 +73,10 @@ PROGRESS = ("Still on it, boss.", "Still digging, boss.", "A little longer, if y
 PROGRESS_SECONDS = (12, 12, 45, 90)
 HINT_SECONDS = (4, 6, 9, 14, 20)
 PARDON = "Pardon, boss?"
+NO_ANSWER = "답을 받지 못했습니다. 다시 말씀해 주세요"
 MUTED_MICROPHONE = "마이크가 꺼져 있습니다. 켜면 다시 듣습니다"
 FOLLOW_SECONDS = 45
+RESTING = ("", "waking", "standby")
 HEARING_SECONDS = 90
 WAKING_SECONDS = 180
 STALL_SECONDS = 20
@@ -252,10 +252,10 @@ QUESTION = re.compile(r"Do you want to|❯\s*1\.|Enter to (select|confirm)")
 
 
 class Brain:
-    def __init__(self, on_reply, on_error, on_bridge=lambda text: None, on_asked=lambda beat: None, on_bell=lambda text: None, gate=None):
+    def __init__(self, on_reply, on_error, on_bridge=lambda text: None, on_asked=lambda entry: None, on_bell=lambda text: None, gate=None):
         self.on_bridge, self.on_asked, self.beating = on_bridge, on_asked, False
         self.more = False
-        self.block, self.on_reply, self.on_error = None, on_reply, on_error
+        self.block, self.session, self.on_reply, self.on_error = None, None, on_reply, on_error
         self.recording, self.typed, self.mark, self.hands = False, [], 0, threading.RLock()
         self.owed = []
         self.subs, self.side = {}, ""
@@ -299,8 +299,8 @@ class Brain:
             self.keep_notes()
         except OSError as e:    # a backup that fails must not keep the brain shut
             self.on_error("메모 백업에 실패했습니다: %s" % e)
-        session = str(uuid.uuid4())
-        persona = "".join(open(os.path.join(HOME, f), encoding="utf-8").read() + "\n" for f in ("jarvis.md", "jarvis-notes.md")) + jarvis_desk.recalled(self.on_error) + jarvis_memory.recall()
+        self.session = session = str(uuid.uuid4())
+        persona = "".join(open(os.path.join(HOME, f), encoding="utf-8").read() + "\n" for f in ("jarvis.md", "jarvis-notes.md")) + jarvis_desk.recalled(self.on_error)
         size = len(persona.encode())
         if size > PERSONA_BYTES:
             self.on_error("인격 글과 메모와 기억이 %d바이트로 한도 %d바이트를 넘었습니다. 세션마다 통째로 실리니 jarvis-notes.md나 기억(bin/jarvis-facts)을 줄여 주세요" % (size, PERSONA_BYTES))
@@ -314,7 +314,7 @@ class Brain:
         tmux("new-session", "-d", "-s", "brain", "-x", "220", "-y", "70", "-c", HOME, "env", *env, "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false", *("%s=%s" % pair for pair in jarvis_desk.BD_ENV.items()), "claude", "--model", "sonnet", "--effort", "low",
              "--setting-sources", "", "--disallowedTools", "AskUserQuestion", "--permission-mode", "auto", "--settings", SETTINGS, "--mcp-config", BEAR, "--session-id", session, "--append-system-prompt-file", PERSONA)
         self.block, self.recording = "brain", False
-        threading.Thread(target=self.follow, args=(os.path.join(sessions(own), session + ".jsonl"), self.block), daemon=True).start()
+        threading.Thread(target=self.follow, args=(os.path.join(sessions(own), session + ".jsonl"), session), daemon=True).start()
         deadline = time.time() + 30
         while "❯" not in self.screen():
             if time.time() > deadline:
@@ -339,13 +339,14 @@ class Brain:
             return True
 
     def ask(self, text, kind="voice"):
+        since = self.spare.span
         if self.spare.needed():
             if kind != "heartbeat":
                 self.halt()
-                self.spare.ask(text)
+                self.spare.ask(text, since)
             return True
         with self.hands:
-            return self._ask(text, kind)
+            return since is not self.spare.span or self._ask(text, kind)
 
     def _ask(self, text, kind):
         self.open()
@@ -383,7 +384,7 @@ class Brain:
         return "" if not lines or lines[-1].startswith(("Try ", "Press up to edit queued")) else lines[-1].strip("▁▂▃▄▅▆▇█ ")
 
     def screen(self):
-        return tmux("capture-pane", "-p", "-t", self.block, check=False)
+        return tmux("capture-pane", "-p", "-t", self.block, check=False) if self.block else ""
 
     def dictating(self):
         return recording(self.screen())
@@ -483,17 +484,17 @@ class Brain:
         self.spare.close()
         if self.alive():
             tmux("kill-server", check=False)
-        self.block = None
+        self.block = self.session = None
 
-    def follow(self, path, block):
+    def follow(self, path, session):
         while not os.path.exists(path):
-            if self.block != block:
+            if self.session != session:
                 return
             time.sleep(.1)
         self.subs, self.side = {}, os.path.join(path[:-len(".jsonl")], "subagents")
         with open(path, encoding="utf-8", errors="replace") as f:
             rest, quiet = "", False
-            while self.block == block:
+            while self.session == session:
                 rest += f.readline()
                 if not rest.endswith("\n"):
                     time.sleep(.05)
@@ -535,9 +536,10 @@ class Brain:
         if said is not None:
             self.beating = said.startswith("(heartbeat)")
             quiet = not self.beating
-            self.on_asked(self.beating)
-            if not self.paid(said) and not said.startswith("("):
+            sent = self.paid(said) or said.startswith("(")
+            if not sent:
                 self.typed.append(said)
+            self.on_asked(Written.HEARTBEAT if self.beating else Written.SENT if sent else Written.DIRECT)
         for text in replies(entry):
             quiet = False
             self.more = entry["message"].get("stop_reason") == "tool_use"
@@ -573,14 +575,6 @@ def seconds_away():
                          text=True, timeout=8, stdin=subprocess.DEVNULL).stdout
     found = re.search(r'"HIDIdleTime" = (\d+)', out)
     return int(found[1]) / 1e9 if found else 0
-
-
-class Card(NamedTuple):
-    source: str
-    text: str
-
-
-NO_CARD = Card("", "")
 
 
 class Light:
@@ -645,11 +639,11 @@ class Light:
 class Talk:
     def __init__(self, note, aloud=lambda text: None, mind=None):
         self.light, self.aloud, self.beat_at = Light(self.click, lambda text: self.fail(text)), aloud, 0
-        self.started_at, self.engine_at, self.flowing = 0, 0, False
+        self.started_at, self.engine_at, self.flowing, self.handling = 0, 0, False, None
         self.lap, self.speech_at, self.answer, self.begun, self.image = {}, 0, "", None, ""
         self.alarm = lambda text: None    # puts a failure where the owner sees it; the app sets it
         self.restarts, self.said_early, self.saying, self.asked = [], "", "", None
-        self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes: None
+        self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes, card: None
         self.state, self.mic, self.guard, self.publishing = jarvis_state.Off(), jarvis_state.Voice(), threading.RLock(), threading.RLock()
         self.resting = None
         self.knows_owner = self.company = self.sure = self.called_out = False
@@ -665,7 +659,7 @@ class Talk:
         self.brain = (mind or Brain)(self.reply, self.fail, self.bridged, self.written, self.ring, gate=self.gate)
         self.other, self.drawing, self.pressed = "", threading.Lock(), (0, 0)
         self.micking = threading.Lock()
-        self.card, self.seen, self.answered_at, self.confirming = NO_CARD, 0, 0, 0
+        self.card, self.seen, self.answered_at, self.confirming = NoCard(), 0, 0, 0
         self.publish()
 
     def fail(self, text):
@@ -693,7 +687,7 @@ class Talk:
     def publish(self):
         with self.publishing:
             self.light.show(mode=self.look())
-            if (rest := self.mode in ("", "waking", "standby")) != self.resting and self.order(resting=rest):
+            if (rest := self.mode in RESTING) != self.resting and self.order(resting=rest):
                 self.resting = rest
 
     @property
@@ -767,8 +761,7 @@ class Talk:
 
     def draw(self):
         with self.drawing:
-            waiting = (Card("dialog", self.asked or ""), Card("request", self.gate.text()), Card("agent", self.other))
-            card = next((c for c in waiting if c.text), NO_CARD)
+            card = jarvis_state.card(self.asked, self.gate.text(), self.other)
             self.light.show(approve=card.text)
             self.card = card
 
@@ -795,13 +788,20 @@ class Talk:
             words = "The boss approved request %s and it has already been carried out, so do not call it again. Tell them the result in one short sentence: " + " ".join(map(str, done)).replace("%", "%%")
         else:
             words = "The boss approved request %s. Make exactly the same call again now."
-        self.pending, self.stopped, self.spoke = True, False, False
+        self.pending, self.stopped, self.spoke, self.heard_at = True, False, False, time.time()
         self.await_answer()
-        if not self.brain.alive() or not self.brain.ask(words % which, "app"):
+        if not self.deliver(words % which, "app"):
             self.pending = False
             self.rest()
             self.note("승인 결과를 두뇌에 전하지 못했습니다")
         self.watch()
+
+    def deliver(self, text, *kind):
+        try:
+            return (kind != ("app",) or self.brain.alive()) and self.brain.ask(text, *kind)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+            self.fail("두뇌에 말을 전하지 못했습니다: %s" % (getattr(e, "stderr", None) or e))
+            return False
 
     def decided(self, text, typed=False):
         choice, (card, ticket) = jarvis_gate.verdict(text), self.on_screen()
@@ -816,12 +816,12 @@ class Talk:
             self.light.show(who="jarvis", text=STRANGER, ko=KOREAN[STRANGER])
             if not self.muted:
                 self.order(say=STRANGER)
-        elif card.source == "agent" and self.answered_at > self.light.shown_at and self.confirming != ticket and "눌러" not in text:
+        elif isinstance(card, AgentQuestion) and self.answered_at > self.light.shown_at and self.confirming != ticket and "눌러" not in text:
             self.confirming = ticket
             self.note("카드에 있는 에이전트를 승인할지 한 번 더 묻습니다")
             if not self.muted:
                 self.order(say="Do you mean the agent on the card, boss? Say it once more.")
-        elif card.source == "request" and jarvis_gate.ALL.search(text):
+        elif isinstance(card, Request) and jarvis_gate.ALL.search(text):
             self.behind(lambda: self.licence(choice == "approve", card.text, every=True))
         else:
             self.click("%s %d" % (choice, ticket))
@@ -830,11 +830,6 @@ class Talk:
 
     def await_answer(self):
         self.go("await")
-
-    def keep_waiting(self):
-        if self.mode == "listening" and self.pending:
-            self.await_answer()
-            self.behind(self.watch)
 
     def keep_waiting(self):
         if self.mode == "listening" and self.pending:
@@ -855,14 +850,14 @@ class Talk:
             self.note("방금 뜬 내용이라 누르지 않았습니다")
             self.draw()
             return
-        own = card.source == "dialog"
+        own = isinstance(card, BrainQuestion)
         if what == "deny" and own:
             self.pending, self.stopped, self.filler_at = False, True, 0
         if what in ("approve", "deny"):
-            if card.source == "request":
+            if isinstance(card, Request):
                 self.behind(lambda: self.licence(what == "approve", card.text))
             elif not own:
-                self.behind(lambda: self.on_answer(what == "approve"))
+                self.behind(lambda: self.on_answer(what == "approve", card.text))
             elif self.pressed[0] != shown or time.time() - self.pressed[1] >= SEEN_SECONDS:
                 try:
                     pressed = self.brain.answer(card.text, what == "approve")
@@ -889,18 +884,19 @@ class Talk:
         if what != "click":
             self.on_menu(what)
             return
-        self.pending, self.stopped, self.filler_at = False, True, 0
-        self.called_out = self.company = False
-        if self.mode == "standby":
-            self.heard_at, self.quiet_until = time.time(), 0
-            self.go("listening")
-            self.before_speech = self.heard_at
-            self.behind(self.dictate)
-        elif self.mode in ("listening", "hearing", "thinking", "speaking"):
-            self.order(hush=True)
-            self.quiet_until = time.time() + QUIET_SECONDS
-            self.go("standby")
-            self.behind(self.brain.drop)
+        with self.turn:
+            self.pending, self.stopped, self.filler_at = False, True, 0
+            self.called_out = self.company = False
+            if self.mode == "standby":
+                self.heard_at, self.quiet_until = time.time(), 0
+                self.go("listening")
+                self.before_speech = self.heard_at
+                self.behind(self.dictate)
+            elif self.mode in ("listening", "hearing", "thinking", "speaking"):
+                self.quiet_until = time.time() + QUIET_SECONDS
+                self.order(hush=True)
+                self.go("standby")
+                self.behind(self.brain.drop)
 
     def typed(self, text, real=True, image=""):
         text = " ".join(text.split())
@@ -926,7 +922,7 @@ class Talk:
             self.note("나: (typed) " + words)
             self.light.show(who="you", text=words, mode=self.look())
             self.lap["sent"] = time.time()
-            if not self.brain.ask(pictured(text, image), "typed"):
+            if not self.deliver(pictured(text, image), "typed"):
                 self.pending = False
                 self.note("말이 전해졌는지 확인하지 못했습니다")
                 self.light.show(who="jarvis", text=LOST, mode=self.look())
@@ -1160,14 +1156,17 @@ class Talk:
             if not self.muted and not self.dismissed() and not self.spoke:
                 self.spoke = self.say(line)
 
-    def written(self, beat):
+    def written(self, entry):
         with self.turn:
             self.said_early = ""
-            if not beat:
-                if not self.pending:
-                    self.spoke, self.reports, self.hints = False, 0, 0
-                self.pending, self.stopped = True, False
-                self.keep_waiting()
+            if entry is Written.HEARTBEAT or entry is Written.SENT and self.stopped:
+                return
+            if self.mode in RESTING:
+                self.heard_at = time.time()
+            if not self.pending:
+                self.spoke, self.reports, self.hints = False, 0, 0
+            self.pending, self.stopped = True, False
+            self.keep_waiting()
 
     def remember(self, said):
         self.recent = (self.recent + [squash(said)])[-8:]
@@ -1273,7 +1272,8 @@ class Talk:
         now = time.time()
         if self.mode == "waking":
             return "음성 엔진이 켜지지 않아 다시 켭니다" if now - self.started_at > WAKING_SECONDS else ""
-        return "음성 엔진이 멈춰서 다시 켭니다" if self.mode and self.flowing and now - self.engine_at > STALL_SECONDS else ""
+        busy = self.handling is not None and self.handling is self.engine
+        return "음성 엔진이 멈춰서 다시 켭니다" if self.mode and self.flowing and not busy and now - self.engine_at > STALL_SECONDS else ""
 
     def tick(self):
         engine, why = self.engine, self.stalled()
@@ -1284,20 +1284,34 @@ class Talk:
         if self.brain.block and self.mode in ("", "standby", "listening") and time.time() - self.beat_at > beat_seconds(ERRANDS):
             self.beat_at = time.time()
             threading.Thread(target=self.beat, daemon=True).start()
-        quiet = {"listening": FOLLOW_SECONDS, "thinking": FOLLOW_SECONDS, "hearing": HEARING_SECONDS}.get(self.mode)
-        if quiet and time.time() - self.heard_at > quiet and self.mode == "thinking" and self.pending and self.brain.working():
+        self.expire()
+
+    def expire(self):
+        state, heard_at, said_at, mode = self.state, self.heard_at, self.said_at, self.mode
+        resting, waiting = mode in RESTING, self.pending and mode in (*RESTING, "thinking")
+        quiet = HEARING_SECONDS if mode == "hearing" else FOLLOW_SECONDS if waiting or mode in ("listening", "thinking") else None
+        if not quiet or time.time() - (heard_at if waiting else max(heard_at, said_at)) <= quiet:
+            return
+        if waiting and self.brain.working():
             self.heard_at = time.time()
-        elif quiet and time.time() - self.heard_at > quiet:
-            if self.mode == "thinking" and self.pending:
-                self.alarm("답을 받지 못했습니다. 다시 말씀해 주세요")
+            return
+        with self.guard:
+            if self.state is not state or (self.heard_at, self.said_at) != (heard_at, said_at):
+                return
             self.pending = False
-            self.go("standby")
+            if not resting:
+                self.change("standby")
+        self.publish()
+        if waiting:
+            self.alarm(NO_ANSWER)
+        if not resting:
             self.behind(self.brain.drop)
 
     def events(self, engine):
         for line in engine.stdout:
             if engine is not self.engine:
                 return
+            self.handling = engine
             try:
                 self.event(json.loads(line))
             except Exception as e:    # this thread is all that hears the engine
@@ -1305,6 +1319,8 @@ class Talk:
                 if engine is self.engine:
                     self.pending = False
                     self.go("rest") or self.go("heard_out")
+            if self.handling is engine:
+                self.engine_at, self.handling = time.time(), None
         if engine is self.engine:
             self.engine_died(engine)
 
@@ -1419,8 +1435,9 @@ class Talk:
             return
         self.go("listening")
         if not image and STOP.match((asked or text).strip()):
-            self.pending, self.stopped, self.quiet_until = False, True, time.time() + QUIET_SECONDS
-            self.order(hush=True)
+            with self.turn:
+                self.pending, self.stopped, self.quiet_until = False, True, time.time() + QUIET_SECONDS
+                self.order(hush=True)
             self.note(mark + text)
             self.brain.drop()
             self.brain.interrupt()
@@ -1444,7 +1461,7 @@ class Talk:
         self.note(mark + (better or words))
         if better is not None:
             self.light.show(who="you", text=better or text)
-        if better or better is None and self.brain.ask((("(cut you off at: %s) " % cut[:200]) if cut else "") + pictured(text, image), *(("typed",) if kind == "typed" else ())):
+        if better or better is None and self.deliver((("(cut you off at: %s) " % cut[:200]) if cut else "") + pictured(text, image), *(("typed",) if kind == "typed" else ())):
             self.said_at = time.time()
             self.lap["sent"] = self.said_at
             self.filler_at = self.said_at + FILLER_SECONDS
@@ -1492,8 +1509,8 @@ def follow(t, *entries):
     with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8") as f:
         f.write("".join(json.dumps(e) + "\n" for e in entries + (wrote(END),)))
         f.flush()
-        t.brain.on_reply = lambda text: setattr(t.brain, "block", None) if text == "end" else t.reply(text)
-        t.brain.block = "test"
+        t.brain.on_reply = lambda text: setattr(t.brain, "session", None) if text == "end" else t.reply(text)
+        t.brain.session = "test"
         t.brain.follow(f.name, "test")
 
 
@@ -1578,7 +1595,7 @@ def test_filler():
         assert said == before, why
     t, said, _ = quiet_talk()
     t.brain.recording, t.brain.typed = True, []
-    t.brain.take = lambda: (t.written(False), t.reply("Done."), "내 말")[2]
+    t.brain.take = lambda: (t.written(Written.DIRECT), t.reply("Done."), "내 말")[2]
     t.brain.typed, t.brain.mark = ["내 말"], 0
     heard(t)
     t.fill(time.time() + FILLER_SECONDS + 1)
@@ -1796,7 +1813,7 @@ def test_gate():
     t.light.show = lambda **what: Light.show(t.light, **what)
     asked, desk, watched = [], [], []
     t.brain.ask, t.brain.alive = lambda text, kind="voice": asked.append((kind, text)) or True, lambda: True
-    t.behind, t.watch, t.on_answer = lambda work: work(), lambda: watched.append(1), desk.append
+    t.behind, t.watch, t.on_answer = lambda work: work(), lambda: watched.append(1), lambda yes, card: desk.append(yes)
     t.captions = lambda: None
 
     def speak(text, waited=5):

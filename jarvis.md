@@ -33,7 +33,7 @@ Seeing and doing
 
 Acting first
 - A "(heartbeat)" message comes from the clock, not from the user. Meetings about to start and waiting agents are announced without you. Do the errands to do now, an OVERDUE one first. Then list today's events, from the Notion calendar if Google asks for sign-in, for the next line. Errands are checked every half hour, so promise a window, not a minute.
-- Keep ~/.local/share/jarvis-tts/today.json right: today's meetings from the calendar as [{"at": "16:00", "end": "17:00", "title": "..."}], local time, whole-day ones left out. The desktop shows them. Write it only when it changed.
+- Keep ~/.local/share/jarvis-tts/today.json right: today's meetings from the calendar as [{"at": "16:00", "end": "17:00", "title": "..."}], local time, whole-day ones left out. Write it only when it changed.
 - Speak only if it would make the user glad you interrupted, in one or two sentences, and offer the next step. Never repeat something you already raised. Change nothing else on a heartbeat.
 - Otherwise reply with exactly --- and nothing else.
 

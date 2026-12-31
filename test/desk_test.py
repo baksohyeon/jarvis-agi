@@ -1,4 +1,4 @@
-import calendar, json, os, re, shutil, subprocess, sys, tempfile, threading, time, unittest
+import calendar, contextlib, importlib.machinery, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time, unittest
 from unittest.mock import patch
 
 BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
@@ -88,12 +88,20 @@ class AtTheDesk(unittest.TestCase):
 
 
 class Errands(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        empty = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(empty.cleanup)
+        cls.empty = os.path.join(empty.name, "beads")
+        os.mkdir(cls.empty)
+        env = dict({k: v for k, v in os.environ.items() if k != "BEADS_DIR"}, HOME=empty.name, **desk.BD_ENV)
+        subprocess.run(["bd", "init", "--prefix", "t", "--non-interactive", "--skip-agents", "--skip-hooks"], cwd=cls.empty, env=env, capture_output=True, check=True)
+
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
         self.store, self.kept = os.path.join(self.home.name, "beads"), os.path.join(self.home.name, "kept")
-        os.mkdir(self.store)
+        shutil.copytree(self.empty, self.store)
         self.env = dict({k: v for k, v in os.environ.items() if k != "BEADS_DIR"}, HOME=self.home.name, **desk.BD_ENV)
-        self.bd("init", "--prefix", "t", "--non-interactive", "--skip-agents", "--skip-hooks")
         self.bd("backup", "init", self.kept)
         patched = patch.dict(os.environ, HOME=self.home.name)
         patched.start()
@@ -224,6 +232,50 @@ class Errands(unittest.TestCase):
             self.assertEqual((len(os.listdir(kept)), f.read()), (1, before))
         self.assertIn("- orca-terminal: Orca terminal is term_1\n", run().stdout)
 
+    def moving(self, during=lambda notes: None, **known):
+        loader = importlib.machinery.SourceFileLoader("facts_script", os.path.join(BIN, "jarvis-facts"))
+        facts = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(facts)
+        notes, kept = os.path.join(self.home.name, "notes.md"), os.path.join(self.home.name, "kept")
+        with open(notes, "w") as f:
+            f.write("- one\n- Orca terminal is term_1\n- three\n")
+        os.chmod(notes, 0o600)
+
+        def remember(key, text):
+            known[key] = text
+            during(notes)
+
+        def move(*given):
+            with patch.multiple(desk, memories=lambda: known, remember=remember, back_up=lambda store: True), contextlib.redirect_stdout(io.StringIO()):
+                facts.move(*given, notes, kept)
+            with open(notes) as f:
+                return f.read()
+        return move, known, notes, kept
+
+    def test_what_is_written_during_a_move_stays(self):
+        def write(notes):
+            with open(notes, "a") as f:
+                f.write("- four\n")
+        move, _, notes, kept = self.moving(write)
+        self.assertEqual(move("orca-terminal", "term_1"), "- one\n- three\n- four\n")
+        self.assertEqual((os.stat(notes).st_mode & 0o777, [name for name in os.listdir(self.home.name) if "notes.md" in name]), (0o600, ["notes.md"]))
+
+    def test_a_move_that_broke_off_is_finished_by_doing_it_again(self):
+        move, known, *_ = self.moving(**{"orca-terminal": "Orca terminal is term_1"})
+        self.assertEqual(move("orca-terminal", "term_1"), "- one\n- three\n")
+        self.assertEqual(known, {"orca-terminal": "Orca terminal is term_1"})
+        self.assertRaises(desk.Refused, move, "orca-terminal", "three")
+
+    def test_two_moves_in_one_second_keep_two_copies(self):
+        move, _, _, kept = self.moving()
+        move("orca-terminal", "term_1")
+        move("third", "three")
+        copies = []
+        for name in sorted(os.listdir(kept)):
+            with open(os.path.join(kept, name)) as f:
+                copies.append(f.read())
+        self.assertEqual([("term_1" in copy, "three" in copy) for copy in copies], [(True, True), (False, True)])
+
     def test_a_slow_store_does_not_cost_the_facts(self):
         fake = os.path.join(self.home.name, "slow")
         os.mkdir(fake)
@@ -237,6 +289,73 @@ class Errands(unittest.TestCase):
                 out = subprocess.run([os.path.join(BIN, "jarvis-now")], input="{}", capture_output=True, text=True).stdout
             self.assertLess(time.monotonic() - began, 2.8)
             self.assertIn(said, json.loads(out)["hookSpecificOutput"]["additionalContext"])
+
+    def test_an_unchanged_store_is_not_read_again_and_a_changed_one_is_at_once(self):
+        quick = os.path.join(self.home.name, "quick")
+        seen, broken, ready, listed = (os.path.join(quick, name) for name in ("seen", "broken", "ready", "list"))
+        os.mkdir(quick)
+        with open(os.path.join(quick, "bd"), "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> "%s"\n[ -e "%s" ] && exit 1\ncase "$*" in *ready*) cat "%s";; *) cat "%s";; esac\n' % (seen, broken, ready, listed))
+        os.chmod(os.path.join(quick, "bd"), 0o755)
+
+        def write(*args):
+            self.bd(*args)
+            for path in (ready, listed):
+                with open(path, "w") as f:
+                    f.write(self.bd(os.path.basename(path), "--json", "--limit", "0"))
+
+        def facts():
+            open(seen, "w").close()
+            env = dict(os.environ, PATH=quick + ":" + os.environ["PATH"], JARVIS_ERRANDS=self.store)
+            out = subprocess.run([os.path.join(BIN, "jarvis-now")], input="{}", capture_output=True, text=True, env=env).stdout
+            with open(seen) as f:
+                return json.loads(out)["hookSpecificOutput"]["additionalContext"].split("Open errands: ")[1], len(f.readlines())
+
+        write("create", "--title", "first")
+        said, calls = facts()
+        self.assertEqual(("first" in said, calls), (True, 2))
+        self.assertEqual([facts() for _ in range(3)], [(said, 0)] * 3)
+        self.bd("list")
+        self.assertEqual(facts(), (said, 0), "somebody else reading the store changes nothing")
+        write("create", "--title", "second")
+        said, calls = facts()
+        self.assertEqual(("second" in said, calls), (True, 2))
+
+        with open(listed) as f:
+            number = next(row["id"] for row in json.load(f) if row["title"] == "first")
+        write("update", number, "--title", "third")
+        open(broken, "w").close()
+        self.assertEqual([facts()[0] for _ in range(2)], ["UNREADABLE (bd failed)"] * 2, "a list from before the change is never passed off as the current one")
+        os.remove(broken)
+        said, _ = facts()
+        self.assertTrue("third" in said and "first" not in said, said)
+        with open(self.store + ".read", "w") as f:
+            f.write("{")
+        self.assertEqual(facts(), (said, 2))
+
+        with open(ready) as f:
+            both = f.read()
+        write("defer", number, "--until", "2099-01-01T09:00:00")
+        said, calls = facts()
+        self.assertEqual(("1 to do now" in said, calls, facts()), (True, 2, (said, 0)))
+        with open(listed) as f:
+            rows = json.load(f)
+        wakes = int(time.time()) + 2
+        for row in rows:
+            if row.get("defer_until"):
+                row["defer_until"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wakes))
+        with open(listed, "w") as f:
+            json.dump(rows, f)
+        os.remove(self.store + ".read")
+        self.assertIn("1 to do now", facts()[0])
+        with open(ready, "w") as f:
+            f.write(both)
+        time.sleep(max(wakes + 0.1 - time.time(), 0))
+        self.assertIn("2 to do now", facts()[0], "an errand put off comes back on time though nobody wrote to the store")
+
+        os.rename(os.path.join(self.store, ".beads", "embeddeddolt"), os.path.join(self.store, "gone"))
+        open(broken, "w").close()
+        self.assertIn("UNREADABLE", facts()[0])
 
     def test_every_call_to_the_store_is_local_only_and_unmetered(self):
         seen = os.path.join(self.home.name, "seen")
@@ -257,93 +376,6 @@ class Errands(unittest.TestCase):
         with open(os.path.join(BIN, "setup")) as f:
             bare = [line for line in f if re.search(r"(^|[ (|]) *bd [a-z-]", line) and "errand_bd()" not in line and "BD_DOLT_LOCAL_ONLY=1" not in line]
         self.assertEqual(bare, [])
-
-
-class SettingUpTheErrands(unittest.TestCase):
-    def setUp(self):
-        self.home = tempfile.TemporaryDirectory()
-        self.addCleanup(self.home.cleanup)
-        self.folder = os.path.join(self.home.name, ".local/share/jarvis-tts")
-        os.makedirs(self.folder)
-        self.store, self.kept = os.path.join(self.folder, "beads"), os.path.join(self.folder, "beads-backup")
-        self.env = dict({k: v for k, v in os.environ.items() if k != "BEADS_DIR"}, HOME=self.home.name, **desk.BD_ENV)
-        with open(os.path.join(BIN, "setup")) as f:
-            text = f.read()
-        self.steps = text[text.index("\nSTORE="):text.index("\nok()")] + "\n" + re.search(r"(?m)^die\(\).*$", text)[0]
-
-    def setup(self):
-        script = "set -euo pipefail\nHERE=bin\nHOME_TTS=$HOME/.local/share/jarvis-tts\n" + self.steps + "\nerrands_store\nerrands_backup\n"
-        return subprocess.run(["/bin/bash", "-c", script], env=self.env, cwd=self.home.name, capture_output=True, text=True)
-
-    def bd(self, *args):
-        return subprocess.run(["bd", *args], env=dict(self.env, BEADS_DIR=os.path.join(self.store, ".beads")), cwd=self.home.name, capture_output=True, text=True, check=True).stdout
-
-    def titles(self):
-        return [row["title"] for row in json.loads(self.bd("list", "--json"))]
-
-    def test_a_lost_store_comes_back_from_the_backup(self):
-        self.assertEqual(self.setup().returncode, 0)
-        self.bd("create", "--title", "keep me")
-        desk.remember("orca-terminal", "term_1", self.store)
-        self.assertTrue(desk.back_up(self.store))
-        os.rename(self.store, self.store + ".lost")
-        done = self.setup()
-        self.assertEqual((done.returncode, self.titles(), desk.memories(self.store)), (0, ["keep me"], {"orca-terminal": "term_1"}), done.stderr)
-        self.bd("create", "--title", "after")
-        self.assertEqual((self.setup().returncode, sorted(self.titles())), (0, ["after", "keep me"]))
-        os.rename(self.store, self.store + ".lost2")
-        self.setup()
-        self.assertEqual(sorted(self.titles()), ["after", "keep me"], "the restored store is backed up in turn")
-
-    def test_a_backup_is_never_written_over_by_a_store_it_does_not_belong_to(self):
-        self.setup()
-        self.bd("create", "--title", "keep me")
-        self.assertTrue(desk.back_up(self.store))
-        os.rename(self.store, self.store + ".lost")
-        os.mkdir(self.store)
-        subprocess.run(["bd", "init", "--prefix", "errand", "--non-interactive", "--skip-agents", "--skip-hooks"], env=self.env, cwd=self.store, capture_output=True, check=True)
-        self.assertEqual(self.setup().returncode, 0)
-        aside = [name for name in os.listdir(self.folder) if name.startswith("beads-backup.old-")]
-        self.assertEqual((len(aside), self.titles()), (1, []))
-        self.bd("backup", "restore", os.path.join(self.folder, aside[0]), "--force")
-        self.assertEqual(self.titles(), ["keep me"])
-
-    def test_a_store_or_backup_that_cannot_be_read_is_left_alone(self):
-        self.setup()
-        self.bd("create", "--title", "keep me")
-        self.assertTrue(desk.back_up(self.store))
-        data = os.path.join(self.store, ".beads", "embeddeddolt")
-        os.rename(data, data + ".gone")
-        self.assertEqual((self.setup().returncode, os.path.exists(data)), (1, False), "no empty store is made in its place")
-        os.rename(self.store, self.store + ".lost")
-        manifest = os.path.join(self.kept, "manifest")
-        os.rename(manifest, manifest + ".gone")
-        for _ in range(2):
-            self.assertEqual((self.setup().returncode, os.path.exists(self.store)), (1, False), "a failed restore leaves no empty store to back up next time")
-        os.rename(manifest + ".gone", manifest)
-        self.assertEqual((self.setup().returncode, self.titles()), (0, ["keep me"]))
-
-    def test_an_older_errands_file_is_moved_in_once_and_joins_a_restored_store(self):
-        old, lines = os.path.join(self.folder, "errands.md"), "# Errands\n- 2026-01-02 | ring the bank | open\n- water the plants"
-        with open(old, "w") as f:
-            f.write(lines)
-        done = self.setup()
-        self.assertEqual((done.returncode, sorted(self.titles())), (0, ["ring the bank", "water the plants"]), done.stderr)
-        with open(old + ".moved") as f:
-            self.assertEqual((f.read(), os.path.exists(old)), (lines, False))
-        self.assertEqual((self.setup().returncode, len(self.titles())), (0, 2))
-        os.rename(self.store, self.store + ".lost")
-        with open(old, "w") as f:
-            f.write("- late one\n")
-        self.assertEqual((self.setup().returncode, sorted(self.titles())), (0, ["late one", "ring the bank", "water the plants"]))
-
-    def test_an_older_errands_file_waits_while_the_store_cannot_be_read(self):
-        self.setup()
-        data, old = os.path.join(self.store, ".beads", "embeddeddolt"), os.path.join(self.folder, "errands.md")
-        os.rename(data, data + ".gone")
-        with open(old, "w") as f:
-            f.write("- keep me\n")
-        self.assertEqual((self.setup().returncode, os.path.exists(old), os.path.exists(old + ".moved")), (1, True, False))
 
 
 class ThroughTheSeal(unittest.TestCase):

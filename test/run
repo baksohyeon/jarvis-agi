@@ -3,11 +3,24 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 python=$HOME/.local/share/jarvis-tts/bin/python
 [[ -x $python ]] || { echo "test/run: $python is missing. Run bin/setup first." >&2; exit 2; }
-failed=()
-for file in test/*_test.py test/statemachine_orders.py; do
+most=3
+logs=$(mktemp -d /tmp/jarvis-test-run.XXXXXX) || exit 2
+stop() { for job in $(jobs -rp); do kill -- "-$job" 2>/dev/null; done; rm -rf "$logs"; }
+trap stop EXIT
+trap 'exit 130' INT TERM HUP
+files=(test/*_test.py test/statemachine_orders.py) pids=() failed=()
+for file in "${files[@]}"; do
+  while running=$(jobs -rp) && (($(wc -w <<<"$running") >= most)); do sleep 0.2; done
+  set -m
+  "$python" -B -W ignore "$file" >"$logs/${file##*/}" 2>&1 </dev/null &
+  pids+=("$!")
+  set +m
+done
+for at in "${!files[@]}"; do
+  file=${files[at]} lines=3
+  wait "${pids[at]}" || { failed+=("$file"); lines=30; }
   echo "== $file"
-  out=$("$python" -B -W ignore "$file" 2>&1) || { failed+=("$file"); tail -30 <<<"$out"; continue; }
-  tail -3 <<<"$out"
+  tail -n "$lines" "$logs/${file##*/}"
 done
 ((${#failed[@]} == 0)) || { echo "FAILED: ${failed[*]}" >&2; exit 1; }
 echo "ALL PASSED"

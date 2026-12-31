@@ -213,7 +213,7 @@ class Talking(unittest.TestCase):
 
     def test_an_answer_arrives_once_and_whole(self):
         self.assertEqual(self.ask("hello"), [("Yes, boss.\nKO: 네.", False)])
-        self.assertEqual(self.asked, [False])
+        self.assertEqual(self.asked, [jarvis_talk.Written.SENT])
 
     def test_words_before_a_tool_are_a_separate_reply(self):
         self.assertEqual(self.ask("tool", 2), [("Looking now, boss.", True), ("Done, boss.\nKO: 끝.", False)])
@@ -319,6 +319,22 @@ class Talking(unittest.TestCase):
         self.until(lambda: OpenRoom.made[0].closed)
         self.assertEqual(self.said, [])
 
+    def test_putting_down_a_brain_that_will_not_stop_never_reaches_the_next_question(self):
+        self.ask("hello")
+        old = acp.Prompted(None, self.mind.sitting, None)
+        self.mind.turn = acp.Prompted(None, self.mind.sitting, None)
+        self.mind.put_down(old)
+        self.assertTrue(self.mind.alive())
+        self.mind.put_down(self.mind.turn)
+        self.assertFalse(self.mind.alive())
+
+    def test_a_stop_before_the_question_leaves_keeps_the_seat(self):
+        self.ask("hello")
+        with unittest.mock.patch.object(acp, "clock", lambda: self.mind.interrupt() or "Facts now: x"):
+            self.ask("wait for me", 0)
+        self.assertNotIn("wait for me", json.dumps(self.sent()))
+        self.assertEqual((self.ask("hello"), len(OpenRoom.made), self.wrong), ([("Yes, boss.\nKO: 네.", False)], 1, []))
+
     def test_an_answer_that_never_ends_does_not_reach_the_next_question(self):
         self.mind.open()
         self.mind.turn_seconds = .3
@@ -409,13 +425,13 @@ class Working(Talking):
 
     def test_the_desk_is_shut_unless_a_question_is_open(self):
         self.mind.open()
-        self.assertEqual(self.mind.desk.left, 0)
+        self.assertEqual(self.mind.sitting.desk.left, 0)
         self.ask("hello")
-        self.assertEqual(self.mind.desk.left, 0)
+        self.assertEqual(self.mind.sitting.desk.left, 0)
         self.mind.ask("wait")
-        self.until(lambda: self.mind.desk.left)
+        self.until(lambda: self.mind.sitting.desk.left)
         self.mind.interrupt()
-        self.assertEqual(self.mind.desk.left, 0)
+        self.assertEqual(self.mind.sitting.desk.left, 0)
 
     def test_a_timer_that_ends_is_said_in_one_line(self):
         self.mind.ring("라면\nKO: x")
@@ -448,18 +464,18 @@ class InTheConversation(unittest.TestCase):
     def test_a_no_on_the_card_reaches_the_brain_and_nothing_is_sent(self):
         t = self.talk()
         t.heard("send it", "")
-        self.until(lambda: t.card.source == "request")
+        self.until(lambda: isinstance(t.card, jarvis_talk.Request))
         self.assertIn("nobody", t.card.text)
         self.until(lambda: self.said and not self.mind.working())
-        t.licence(False, t.card.text)
+        t.behind(lambda: t.licence(False, t.card.text))
         self.until(lambda: len(self.said) == 2)
         self.assertEqual((self.sent_to, t.card.text), ([], ""))
 
     def test_a_yes_on_the_card_sends_exactly_once(self):
         t = self.talk()
         t.heard("send it", "")
-        self.until(lambda: t.card.source == "request" and self.said and not self.mind.working())
-        t.licence(True, t.card.text)
+        self.until(lambda: isinstance(t.card, jarvis_talk.Request) and self.said and not self.mind.working())
+        t.behind(lambda: t.licence(True, t.card.text))
         self.until(lambda: len(self.said) == 2)
         self.assertEqual(self.sent_to, ["nobody"])
 
@@ -513,7 +529,7 @@ class InTheSeal(unittest.TestCase):
                 while not said and time.time() < end:
                     time.sleep(.05)
                 self.assertEqual((said, wrong), (["Yes, boss.\nKO: 네."], []))
-                path = mind.held.path
+                path = mind.sitting.room.path
             finally:
                 mind.close()
             self.assertFalse(os.path.exists(path))

@@ -3,7 +3,7 @@
 
   test/statemachine_test.py [-v] [TEST...]      JARVIS_BIN=DIR tests another copy of bin/
 """
-import atexit, contextlib, json, importlib.machinery, importlib.util, io, itertools, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
+import atexit, contextlib, http.client, json, importlib.machinery, importlib.util, io, itertools, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
 sys.dont_write_bytecode = True
 BIN = os.environ.get("JARVIS_BIN") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin")
 sys.path.insert(0, BIN)
@@ -211,7 +211,7 @@ class Others(Case):
 
     def test_an_announced_card_can_be_answered(self):
         t, did = self.awake("standby")
-        t.card = talk.Card("request", "rm -r build")
+        t.card = talk.Request("rm -r build")
         t.event({"event": "speaking", "text": "Boss, x is waiting for you."})
         t.event({"event": "quiet"})
         self.assertEqual((t.mode, did), ("listening", []))
@@ -287,14 +287,14 @@ class Others(Case):
 class Decided(Case):
     def waiting(self, source, mode, pending):
         t = self.talk()
-        t.mode, t.pending, t.card = mode, pending, talk.Card(source, "rm -r build")
+        t.mode, t.pending, t.card = mode, pending, source("rm -r build")
         t.seen = t.light.ticket
         t.watch, t.behind = lambda: None, lambda work: work()
         t.brain.ask, t.brain.answer, t.gate.answer = lambda *a: True, lambda *a: True, lambda *a: [1]
         return t
 
     def test_a_spoken_approval_shows_that_the_work_goes_on(self):
-        for source, pending in (("request", True), ("request", False), ("dialog", True)):
+        for source, pending in ((talk.Request, True), (talk.Request, False), (talk.BrainQuestion, True)):
             with self.subTest(source=source, pending=pending):
                 t = self.waiting(source, "hearing", pending)
                 t.event({"event": "heard", "text": "승인", "cut": ""})
@@ -303,7 +303,7 @@ class Decided(Case):
     def test_the_brain_hears_that_an_approved_request_is_already_done(self):
         for yes, outcomes, expected in ((True, {1: "100% sent"}, "already been carried out"), (True, {}, "exactly the same call again"), (False, {1: None}, "Leave it")):
             with self.subTest(yes=yes, outcomes=outcomes):
-                t, told = self.waiting("request", "listening", False), []
+                t, told = self.waiting(talk.Request, "listening", False), []
                 t.gate.outcomes = dict(outcomes)
                 t.brain.alive, t.brain.ask = lambda: True, lambda words, *_: told.append(words) or True
                 t.licence(yes, "rm -r build")
@@ -311,7 +311,7 @@ class Decided(Case):
                 self.assertEqual(("100% sent" in told[0], t.gate.outcomes), (yes and bool(outcomes), {}))
 
     def test_a_late_approval_shows_it_too(self):
-        t, later = self.waiting("request", "hearing", False), []
+        t, later = self.waiting(talk.Request, "hearing", False), []
         t.behind = later.append
         t.event({"event": "heard", "text": "승인", "cut": ""})
         self.assertEqual(t.mode, "listening")
@@ -319,18 +319,18 @@ class Decided(Case):
         self.assertEqual((t.pending, t.mode), (True, "thinking"))
 
     def test_an_approval_that_does_not_arrive_leaves_him_listening(self):
-        t = self.waiting("request", "hearing", False)
+        t = self.waiting(talk.Request, "hearing", False)
         t.brain.ask = lambda *a: False
         t.event({"event": "heard", "text": "승인", "cut": ""})
         self.assertEqual((t.pending, t.mode), (False, "listening"))
 
     def test_a_refused_question_ends_the_wait(self):
-        t = self.waiting("dialog", "hearing", True)
+        t = self.waiting(talk.BrainQuestion, "hearing", True)
         t.event({"event": "heard", "text": "거절", "cut": ""})
         self.assertEqual((t.pending, t.mode), (False, "listening"))
 
     def test_a_written_approval_does_not_switch_him_on(self):
-        for source, mode in itertools.product(("request", "dialog"), ("", "waking")):
+        for source, mode in itertools.product((talk.Request, talk.BrainQuestion), ("", "waking")):
             with self.subTest(source=source, mode=mode):
                 t = self.waiting(source, mode, False)
                 t.light.shown_at = 0
@@ -342,7 +342,7 @@ class UnknownVoice(Case):
     def asked(self, text, how="voice", known=False):
         t, pressed = self.talk(), []
         t.knows_owner, t.mode, t.order, t.click = known, "listening", lambda **what: True, pressed.append
-        t.card = talk.Card("request", "rm -r build")
+        t.card = talk.Request("rm -r build")
         t.light.ticket = t.seen = 7
         self.assertTrue(t.decided(text, how == "typed"))
         return pressed
@@ -422,7 +422,7 @@ class Lifecycle(Case):
 
     def test_brain_opens_with_a_persona_longer_than_tmux_takes(self):
         b, long = self.brain(), "가" * TMUX_COMMAND_BYTES
-        with unittest.mock.patch.object(talk.jarvis_memory, "recall", lambda: long):
+        with unittest.mock.patch.object(talk.jarvis_desk, "recalled", lambda *a: long):
             b.open()
             given = self.terminal.opened[self.terminal.opened.index("--append-system-prompt-file") + 1]
             with open(given, encoding="utf-8") as f:
@@ -456,10 +456,10 @@ class Lifecycle(Case):
 
     def test_a_persona_over_its_budget_is_said_aloud(self):
         b = self.brain()
-        with unittest.mock.patch.object(talk.jarvis_memory, "recall", lambda: ""), unittest.mock.patch.object(talk, "PERSONA_BYTES", 10 ** 9):
+        with unittest.mock.patch.object(talk.jarvis_desk, "recalled", lambda *a: ""), unittest.mock.patch.object(talk, "PERSONA_BYTES", 10 ** 9):
             b.open()
             self.assertEqual(self.notes, [])
-        with unittest.mock.patch.object(talk.jarvis_memory, "recall", lambda: "x" * talk.PERSONA_BYTES):
+        with unittest.mock.patch.object(talk.jarvis_desk, "recalled", lambda *a: "x" * talk.PERSONA_BYTES):
             b.block = None
             b.open()
         self.assertEqual(len(self.notes), 1)
@@ -843,6 +843,14 @@ class EngineMicrophone(unittest.TestCase):
         self.assertFalse(self.run_frames(["released"] * 3)[2])
         self.assertFalse(self.run_frames(["closed"] * 3, saying=["Still talking."])[2])
 
+    def test_words_without_a_sound_device_are_not_lost_in_silence(self):
+        c, told = self.converse.Conversation("/tmp"), []
+        with unittest.mock.patch.object(self.converse, "emit", lambda event, **more: told.append((event, more["text"]))):
+            c.deserted = True
+            c.say("Two meetings, boss.")
+        self.assertEqual([event for event, _ in told], ["error"])
+        self.assertIn("Two meetings, boss.", told[0][1])
+
     def test_without_a_usable_microphone_he_can_still_speak(self):
         converse, launched, events = self.converse, [], []
 
@@ -944,8 +952,8 @@ class Silence(Case):
             t.brain.ask = lambda text, kind="voice": asked.append((kind, text)) or True
             t.brain.drop = t.brain.dictate = lambda: None
             t.brain.take = lambda: self.fail("dictation must not replace a message with a picture")
-            t.mode, t.on_answer = mode, pressed.append
-            t.card = talk.Card("request", "rm -r build")
+            t.mode, t.on_answer = mode, lambda yes, card: pressed.append(yes)
+            t.card = talk.Request("rm -r build")
             t.light.ticket, t.light.shown_at = 7, 0
             for line in ("seen 7", "image /tmp/a b.png", "type " + words):
                 t.click(line.strip())
@@ -1003,7 +1011,7 @@ class Silence(Case):
             t.input, t.mode = "ptt", "standby"
             t.press()
         ways = {"name": lambda t: t.heard("자비스", ""), "screen action": lambda t: t.heard("크게", ""),
-                "recorded question": lambda t: t.written(False), "talk key": press}
+                "recorded question": lambda t: t.written(talk.Written.DIRECT), "talk key": press}
         lab, talk.lab = talk.lab, lambda order: True
         self.addCleanup(setattr, talk, "lab", lab)
         for way, act in ways.items():
@@ -1028,7 +1036,7 @@ class SpareBrain(Case):
         b.said, b.asked = [], []
         b.on_reply = lambda text: b.said.append((text, b.more, b.beating, b.working()))
         b.spare.needed = lambda: True
-        b.spare.ask = b.asked.append
+        b.spare.ask = lambda text, since: b.asked.append(text)
         return b
 
     def test_a_question_without_internet_goes_to_the_spare_brain_only(self):
@@ -1076,17 +1084,41 @@ class SpareBrain(Case):
 
     def test_the_last_answer_ends_the_waiting(self):
         b = self.offline()
-        b.beating, b.spare.turn, b.spare.busy = True, 1, True
-        b.spare.tell("One moment.", 1, True)
-        b.spare.tell("Hello, boss.", 1, False)
+        b.beating, asked = True, b.spare.take("안녕")
+        b.spare.tell("One moment.", asked, True)
+        b.spare.tell("Hello, boss.", asked, False)
         self.assertEqual(b.said, [("One moment.", True, False, True), ("Hello, boss.", False, False, False)])
 
     def test_stop_silences_a_local_answer(self):
         b = self.offline()
-        b.spare.turn, b.spare.busy = 1, True
+        asked = b.spare.take("안녕")
         b.interrupt()
-        b.spare.tell("late", 1, False)
+        b.spare.tell("late", asked, False)
         self.assertEqual((b.said, b.working()), ([], False))
+
+    def test_two_questions_without_internet_get_two_answers(self):
+        said, first = [], threading.Event()
+        spare = talk.jarvis_spare.Spare(lambda text, more: said.append((text, more, spare.busy)), self.fail, None)
+        spare.up, spare.rest_later, spare.system = lambda: True, lambda: None, lambda: ""
+        spare.post = lambda messages: first.wait(5) and {"content": "to " + messages[-1]["content"].split("\n")[0]}
+        spare.ask("one")
+        while not spare.lock.locked():
+            time.sleep(.001)
+        spare.ask("two")
+        first.set()
+        end = time.time() + 5
+        while len(said) < 2 and time.time() < end:
+            time.sleep(.01)
+        self.assertEqual(said, [("to one", True, True), ("to two", False, False)])
+
+    def test_an_answer_of_the_spare_brain_that_breaks_off_is_told(self):
+        for fault in (http.client.IncompleteRead(b"{"), AttributeError("no message")):
+            said, wrong = [], []
+            spare = talk.jarvis_spare.Spare(lambda text, more: said.append(text), wrong.append, None)
+            spare.up, spare.rest_later, spare.system = lambda: True, lambda: None, lambda: ""
+            spare.post = unittest.mock.Mock(side_effect=fault)
+            spare.answer_now("안녕")
+            self.assertEqual((said, len(wrong), spare.busy), ([talk.jarvis_spare.FAILED], 1, False))
 
     def test_a_timer_rings_without_ending_the_waiting_for_an_answer(self):
         for stopped in (False, True):
@@ -1149,15 +1181,14 @@ class SpareBrain(Case):
         spare = talk.jarvis_spare.Spare(lambda text, more: None, lambda text: None, lambda text: None)
         spare.up = lambda: True
         spare.post = lambda messages: spare.stop() or {"content": "late"}
-        spare.turn = 1
-        spare.think("x", 1)
+        spare.answer_now("x")
         self.assertTrue(spare.sleep and spare.sleep.is_alive())
         spare.sleep.cancel()
 
     def test_an_old_approval_is_not_shown_during_a_local_answer(self):
         b = self.offline(ASK)
         self.assertIsNotNone(b.question())
-        b.spare.busy = True
+        b.spare.take("안녕")
         self.assertIsNone(b.question())
 
 
@@ -1190,9 +1221,9 @@ class Silent(Case):
 
         def reply(text):
             if text == "end":
-                t.brain.block = None
+                t.brain.session = None
             said.append(text)
-        t.brain.on_reply, t.brain.block = reply, "brain"
+        t.brain.on_reply, t.brain.session = reply, "brain"
         wrote = lambda text: json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
         with tempfile.NamedTemporaryFile("wb", suffix=".jsonl") as f:
             f.write(b'[1]\n\xff\xfe\n' + (wrote("end") + "\n").encode())
@@ -1243,10 +1274,10 @@ class Silent(Case):
         pressed, failed = [], []
 
         def click(what):
-            if what == "home":
+            if what == "log":
                 raise subprocess.TimeoutExpired("lab", 20)
             pressed.append(what)
-        talk.Light(click, failed.append).clicks(types.SimpleNamespace(stdout=["home\n", "mute\n"]))
+        talk.Light(click, failed.append).clicks(types.SimpleNamespace(stdout=["log\n", "mute\n"]))
         self.assertEqual((pressed, len(failed)), (["mute", "release"], 1))
 
     def test_a_hologram_that_cannot_start_is_told_once(self):
@@ -1318,14 +1349,14 @@ class Silent(Case):
         def broken(*a):
             raise KeyError("x")
         m.screen, m.announce, m.say, m.pause = False, broken, lambda lines: None, lambda: None
-        m.desktop, m.desk = types.SimpleNamespace(update=broken), types.SimpleNamespace(look=lambda found: ran.append("desk"))
-        m.meetings, m.think, m.memory = types.SimpleNamespace(due=lambda *a: []), broken, types.SimpleNamespace(tick=lambda *a: ran.append("memory"))
+        m.desk = types.SimpleNamespace(look=lambda found: ran.append("desk"))
+        m.meetings = types.SimpleNamespace(due=lambda *a: ran.append("meetings") or [])
         with unittest.mock.patch.object(jarvis.jarvis_world, "orca", dict), unittest.mock.patch.object(jarvis, "agents", dict), \
                 unittest.mock.patch.object(jarvis.jarvis_world, "tell_brain", lambda new: None), unittest.mock.patch.object(jarvis.jarvis_world, "blind", lambda: False):
             m.look(False)
             m.look(False)
-        self.assertEqual(ran, ["desk", "memory"] * 2)
-        self.assertEqual(len(self.notes), 3)
+        self.assertEqual(ran, ["desk", "meetings"] * 2)
+        self.assertEqual(len(self.notes), 1)
 
     def test_a_thread_that_dies_is_told(self):
         jarvis, m = self.monitor()
@@ -1346,15 +1377,6 @@ class Silent(Case):
             world.last_good[1] = time.time() - world.KEEP_SECONDS - 1
             self.assertTrue(world.blind())
 
-    def test_a_memory_that_cannot_be_written_says_so(self):
-        import jarvis_memory as memory
-        with tempfile.TemporaryDirectory() as folder:
-            paths = {name: os.path.join(folder, name) for name in ("LOG", "STATE", "MEMORY")}
-            os.mkdir(paths["MEMORY"])
-            with open(paths["LOG"], "w") as f:
-                f.write("12-29 09:00:00 x\n")
-            with unittest.mock.patch.multiple(memory, **paths), self.assertRaises(OSError):
-                memory.Memory().consolidate(time.time())
     def test_a_voice_that_cannot_start_is_told(self):
         converse, told = load("converse"), []
 
@@ -1377,7 +1399,7 @@ class Typing(Case):
         t.heard = lambda text, heard, kind, image="": asked.append(text)
         real = t.click
         t.click = lambda what="click": pressed.append(what) if what.partition(" ")[0] in ("approve", "deny") else real(what)
-        t.card = talk.Card("request", "rm -r build")
+        t.card = talk.Request("rm -r build")
         t.light.ticket, t.light.shown_at = 7, talk.time.time() - 5
         return t, pressed, asked
 
@@ -1410,7 +1432,7 @@ class Typing(Case):
         for answer in (lambda asked, yes: False, lambda asked, yes: (_ for _ in ()).throw(OSError("tmux is gone"))):
             t = self.talk()
             t.behind, t.brain.answer = lambda work: None, answer
-            t.asked, t.card = "rm -r build", talk.Card("dialog", "rm -r build")
+            t.asked, t.card = "rm -r build", talk.BrainQuestion("rm -r build")
             t.light.ticket, t.light.shown_at = 7, talk.time.time() - 5
             del self.shown[:]
             t.click("approve 7")
@@ -1526,6 +1548,25 @@ class Hang(Case):
         t.tick()
         self.assertFalse(engine.ended, "before any sound came, silence is not a stall")
 
+    def test_a_handler_that_takes_long_is_not_a_silent_engine(self):
+        for slow in (True, False):
+            with self.subTest(slow=slow):
+                t, engine = self.awake()
+                now = [time.time()]
+                talk.time = types.SimpleNamespace(time=lambda: now[0], sleep=time.sleep, strftime=time.strftime)
+                t.flowing, t.engine_died = True, lambda *a: None
+                def event(e):
+                    now[0] += talk.STALL_SECONDS + 5
+                    t.tick()
+                t.event = event if slow else lambda e: None
+                engine.stdout = ["{}\n"]
+                talk.Talk.events(t, engine)
+                t.tick()
+                self.assertFalse(engine.ended)
+                now[0] += talk.STALL_SECONDS + 1
+                t.tick()
+                self.assertTrue(engine.ended, "silence after that is a stall again")
+
     def test_a_stalled_engine_is_ended_once(self):
         t, engine = self.awake()
         ends = []
@@ -1549,7 +1590,7 @@ class Races(Case):
         for by_voice in (False, True):
             t, pressed, gone = self.talk(), [], []
             t.behind, t.order, t.mode = lambda work: work(), lambda **what: True, "listening"
-            t.on_answer = lambda yes: pressed.append("agent")
+            t.on_answer = lambda yes, card: pressed.append("agent")
             t.brain.answer = lambda asked, yes: pressed.append(asked) or True
             t.watch = lambda: None
             light, sent = t.light, []
@@ -1598,9 +1639,9 @@ class Races(Case):
         t.light.shown_at -= 5
         for _ in range(2):
             t.click("approve %d" % t.light.ticket)
-            if t.card.source != "dialog":
+            if not isinstance(t.card, talk.BrainQuestion):
                 break
-        self.assertEqual((t.asked, t.card.source), (None, "request"))
+        self.assertEqual((t.asked, type(t.card)), (None, talk.Request))
 
     def test_a_question_left_open_stays_watched_until_it_is_answered(self):
         t, calls = self.talk(), []
@@ -1683,6 +1724,130 @@ class Races(Case):
             t.event({"event": "quiet"})
         replies[0].join(5)
         self.assertEqual((t.mode, t.pending), ("listening", False))
+
+
+class Unanswered(Case):
+    def waiting(self, mode):
+        t, told = self.talk(), []
+        t.alarm, t.behind, t.watch, t.brain.working = told.append, lambda work: work(), lambda: None, lambda: False
+        t.mode, t.heard_at = mode, time.time()
+        return t, told
+
+    def test_a_question_nobody_answers_is_given_up_aloud_in_every_state(self):
+        for mode, look in (("", "off"), ("waking", "waking"), ("standby", "standby")):
+            with self.subTest(mode):
+                t, told = self.waiting(mode)
+                t.brain.ask = lambda *a: True
+                t.pending = True
+                t.brain.working = lambda: True
+                t.heard_at -= talk.FOLLOW_SECONDS + 1
+                t.tick()
+                self.assertEqual((t.pending, told), (True, []), "he is still at it")
+                t.brain.working = lambda: False
+                t.heard_at -= talk.FOLLOW_SECONDS + 1
+                t.tick()
+                t.tick()
+                self.assertEqual((t.mode, t.look(), t.pending, told), (mode, look, False, [talk.NO_ANSWER]))
+
+    def test_words_that_cannot_be_handed_over_end_the_waiting_and_are_told(self):
+        def gone(*a):
+            raise RuntimeError("the terminal is gone")
+        for how in ("typed", "approval"):
+            with self.subTest(how):
+                t, told = self.waiting("" if how == "typed" else "listening")
+                t.brain.ask = gone
+                if how == "typed":
+                    t.click("type 안녕")
+                else:
+                    t.gate.request("Bash", {"command": "rm -r x"})
+                    t.light.shown_at -= 5
+                    t.click("approve %d" % t.light.ticket)
+                self.assertEqual((t.pending, t.look()), (False, "off" if how == "typed" else "listening"))
+                self.assertIn("the terminal is gone", told[0])
+
+    def test_an_approval_late_in_the_listening_has_its_own_time_to_be_answered(self):
+        t, told = self.waiting("listening")
+        t.heard_at -= talk.FOLLOW_SECONDS - .1
+        t.gate.request("Bash", {"command": "rm -r x"})
+        t.light.shown_at -= 5
+        t.brain.ask = lambda *a: time.sleep(.2) or t.tick() or True
+        t.click("approve %d" % t.light.ticket)
+        self.assertEqual((t.mode, t.pending, told), ("thinking", True, []))
+
+    def test_words_of_his_own_never_undo_being_sent_away(self):
+        for entry, undone in ((talk.Written.SENT, False), (talk.Written.HEARTBEAT, False), (talk.Written.DIRECT, True)):
+            with self.subTest(entry):
+                t, told = self.waiting("thinking")
+                t.order, t.pending = lambda **what: True, True
+                t.click()
+                t.written(entry)
+                self.assertEqual((t.pending, t.stopped), (undone, not undone))
+
+    def test_watching_before_the_brain_has_a_window_is_not_an_error(self):
+        b = self.brain()
+        talk.tmux = untouchable
+        self.assertEqual((b.question(), b.early(), b.waiting()), (None, "", False))
+
+    def test_only_the_newest_session_is_read(self):
+        b, reading = talk.Brain(lambda text: None, self.notes.append), []
+        real = b.follow
+        def follow(*given):
+            reading.append(given)
+            real(*given)
+            reading.remove(given)
+        b.follow = follow
+        for _ in range(3):
+            b._open()
+        end = time.time() + 5
+        while len(reading) > 1 and time.time() < end:
+            time.sleep(.01)
+        self.assertEqual([session for _, session in reading], [b.session])
+        b.close()
+
+
+class Shown(Case):
+    def test_a_click_presses_only_the_agent_question_it_was_made_on(self):
+        for how in ("click", "word"):
+            with self.subTest(how):
+                t, pressed, looking, go = self.talk(), [], threading.Event(), threading.Event()
+                screens = {"a": "rm -r x"}
+                def read(agent):
+                    if "b" in screens and agent == "a":
+                        looking.set()
+                        go.wait(5)
+                        return approve.NoDialog()
+                    return approve.Dialog(screens[agent])
+                desk = approve.Desk(t.show_other, read, lambda agent, yes, key: pressed.append(agent) or approve.Pressed(yes))
+                answers = queue.Queue()
+                t.on_answer, t.mode = lambda *given: answers.put(desk.answer(*given)), "listening"
+                desk.look({"a": "Alpha"})
+                t.light.shown_at -= 5
+                screens["b"], t.seen = "push --force", t.light.ticket
+                looker = threading.Thread(target=desk.look, args=({"a": "Alpha", "b": "Beta"},))
+                looker.start()
+                looking.wait(5)
+                t.click("approve %d" % t.light.ticket) if how == "click" else t.decided("승인")
+                time.sleep(.05)
+                go.set()
+                looker.join(5)
+                name, outcome = answers.get(timeout=5)
+                self.assertEqual((pressed, name, type(outcome)), ([], "Alpha", approve.Changed))
+                self.assertEqual(t.card, talk.AgentQuestion("Beta\n\npush --force"), "the new question waits for its own answer")
+
+    def test_the_same_words_from_two_sources_are_two_cards(self):
+        kinds = [talk.jarvis_state.card(*("rm" if at == n else "" for n in range(3))) for at in range(4)]
+        self.assertEqual([type(kind) for kind in kinds], [talk.BrainQuestion, talk.Request, talk.AgentQuestion, talk.NoCard])
+        self.assertEqual(len(set(kinds)), 4)
+
+
+class Overwritten(unittest.TestCase):
+    def test_announcements_that_cannot_be_written_down_are_told(self):
+        import jarvis_interrupt as interrupt
+        told = []
+        ledger = interrupt.Ledger("/dev/null/announced.json", told.append)
+        manners = interrupt.Manners(ledger, "eager")
+        self.assertEqual(manners.news({"a": ("rex", "blocked", "")}, 1, False)[1], ["Boss, rex is waiting for you."])
+        self.assertEqual(len(told), 1)
 
 
 class Table(unittest.TestCase):

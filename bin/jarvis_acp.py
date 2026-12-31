@@ -1,5 +1,7 @@
 import json, os, queue, re, subprocess, threading, time
+from typing import Any, NamedTuple
 import jarvis_crew, jarvis_desk, jarvis_quick, jarvis_seal, jarvis_spare
+from jarvis_state import Written
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 HOME = os.path.dirname(HERE)
@@ -99,27 +101,59 @@ class Late(RuntimeError):
     pass
 
 
+class Sitting:
+    def __init__(self, room, process):
+        self.room, self.process, self.desk, self.session, self.persona = room, process, None, None, ""
+        self.calls, self.own, self.looked = {}, set(), set()
+        self.pen, self.number = threading.Lock(), 0
+
+    def alive(self):
+        return self.session is not None and self.process.poll() is None
+
+    def close(self):
+        if self.desk:
+            self.desk.close()
+        self.room.close()
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+
+
+class Preparing(NamedTuple):
+    asked: jarvis_spare.Asked
+
+
+class Prompted(NamedTuple):
+    asked: jarvis_spare.Asked
+    sitting: Sitting
+    answer: Any
+
+
 class Mind:
     recording, typed, mark, beating = False, (), 0, False
 
-    def __init__(self, on_reply, on_error, on_bridge=lambda text: None, on_asked=lambda beat: None, on_bell=lambda text: None,
+    def __init__(self, on_reply, on_error, on_bridge=lambda text: None, on_asked=lambda entry: None, on_bell=lambda text: None,
                  gate=None, room=seated, log=LOG, ban=BAN, tools=jarvis_desk.tools):
         self.on_reply, self.on_error, self.on_bridge, self.on_asked = on_reply, on_error, on_bridge, on_asked
-        self.on_bell, self.gate, self.tools, self.desk = on_bell, gate, tools, None
+        self.on_bell, self.gate, self.tools = on_bell, gate, tools
         self.spare = jarvis_spare.Spare(self.tell, on_error, on_bell)
         self.room, self.log, self.ban, self.banned = room, log, ban, ""
         self.turn_seconds, self.cancel_seconds = TURN_SECONDS, CANCEL_SECONDS
-        self.held, self.block, self.session, self.secrets = None, None, None, frozenset()
-        self.first_persona = ""
-        self.hands, self.pen = threading.RLock(), threading.Lock()
-        self.calls, self.number, self.own, self.looked = {}, 0, set(), set()
-        self.asks, self.last, self.stopped, self.running, self.left = queue.Queue(), 0, 0, 0, 0
+        self.sitting, self.secrets = None, frozenset()
+        self.hands, self.changing = threading.RLock(), threading.RLock()
+        self.asks, self.span, self.turn = queue.Queue(), jarvis_spare.Span(), None
         self.more, self.part = False, ""
         threading.Thread(target=self.serve, daemon=True).start()
 
+    @property
+    def block(self):
+        sitting = self.sitting
+        return "seat" if sitting and sitting.session else None
+
     def alive(self):
-        held = self.held
-        return bool(self.block and held and held.process and held.process.poll() is None)
+        sitting = self.sitting
+        return bool(sitting and sitting.alive())
 
     def open(self):
         with self.hands:
@@ -149,150 +183,155 @@ class Mind:
             self.banned = title
             self.on_error("두뇌를 멈췄다는 기록을 남기지 못했습니다: %r" % e)
 
-    def personal(self):
-        return getattr(self.held, "personal", False)
+    @staticmethod
+    def personal(sitting):
+        return getattr(sitting.room, "personal", False)
+
+    def launch(self):
+        room = self.room()
+        try:
+            if not os.path.isfile(room.seat.login):
+                raise RuntimeError(NO_LOGIN)
+            with open(room.seat.login, encoding="utf-8", errors="replace") as f:
+                self.secrets = frozenset(SECRET.findall(f.read()))
+            with open(self.log, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as log:
+                return Sitting(room, room.open(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8", bufsize=1))
+        except BaseException:
+            room.close()
+            raise
 
     def sit(self):
-        self.held = held = self.room()
-        if not os.path.isfile(held.seat.login):
-            raise RuntimeError(NO_LOGIN)
-        with open(held.seat.login, encoding="utf-8", errors="replace") as f:
-            self.secrets = frozenset(SECRET.findall(f.read()))
-        self.calls, self.own, self.looked = {}, set(), set()
-        with open(self.log, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as log:
-            process = held.open(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8", bufsize=1)
-        threading.Thread(target=self.read, args=(process, self.calls), daemon=True).start()
+        self.sitting = sitting = self.launch()
+        room = sitting.room
+        threading.Thread(target=self.read, args=(sitting,), daemon=True).start()
         if self.gate:
-            self.desk = jarvis_desk.Desk(held.desk, (*self.tools(self.ring), *jarvis_desk.errand_tools(held.seat.company, self.personal())), self.gate)
-        init = self.call("initialize", {"protocolVersion": 1, "clientInfo": {"name": "jarvis", "version": "1"}, "clientCapabilities": {"session": {"compaction": {}}}}, START_SECONDS)
-        setup = {"cwd": held.work, "mcpServers": [self.desk.card()] if self.desk else []}
-        self.first_persona = persona(self.personal(), self.on_error)
+            sitting.desk = jarvis_desk.Desk(room.desk, (*self.tools(self.ring), *jarvis_desk.errand_tools(room.seat.company, self.personal(sitting))), self.gate)
+        init = self.call(sitting, "initialize", {"protocolVersion": 1, "clientInfo": {"name": "jarvis", "version": "1"}, "clientCapabilities": {"session": {"compaction": {}}}})
+        setup = {"cwd": room.work, "mcpServers": [sitting.desk.card()] if sitting.desk else []}
+        sitting.persona = persona(self.personal(sitting), self.on_error)
         if ((init.get("agentCapabilities") or {}).get("sessionCapabilities") or {}).get("systemPrompt") is not None:
-            setup["systemPrompt"] = {"mode": "append", "content": [{"type": "text", "text": self.first_persona}]}
-            self.first_persona = ""
-        self.session = self.call("session/new", setup, START_SECONDS)["sessionId"]
-        self.block = "seat"
+            setup["systemPrompt"] = {"mode": "append", "content": [{"type": "text", "text": sitting.persona}]}
+            sitting.persona = ""
+        sitting.session = self.call(sitting, "session/new", setup)["sessionId"]
 
-    def close(self):
-        held, self.held, self.block = self.held, None, None
-        desk, self.desk = self.desk, None
-        if desk:
-            desk.close()
-        if held:
-            held.close()
-            if held.process:
-                try:
-                    held.process.stdin.close()
-                except OSError:
-                    pass
+    def close(self, only=None):
+        with self.changing:
+            sitting = self.sitting
+            if not sitting or only not in (None, sitting):
+                return
+            self.sitting = None
+        sitting.close()
 
     def ring(self, what):
         self.on_bell(TIME_UP % " ".join(what.split()))
 
     def serving(self, on):
-        desk = self.desk
-        if desk:
-            desk.turn(on)
+        sitting = self.sitting
+        if sitting and sitting.desk:
+            sitting.desk.turn(on)
 
-    def write(self, **words):
-        with self.pen:
-            pipe = self.held.process.stdin
-            pipe.write(json.dumps(dict({"jsonrpc": "2.0"}, **words)) + "\n")
-            pipe.flush()
+    def write(self, sitting, **words):
+        with sitting.pen:
+            sitting.process.stdin.write(json.dumps(dict({"jsonrpc": "2.0"}, **words)) + "\n")
+            sitting.process.stdin.flush()
 
-    def note(self, method, params):
-        self.write(method=method, params=params)
+    def note(self, sitting, method, params):
+        self.write(sitting, method=method, params=params)
 
-    def call(self, method, params, seconds):
-        self.number += 1
-        number, answer, calls = self.number, queue.Queue(), self.calls
-        calls[number] = answer
+    def begin(self, sitting, method, params):
+        sitting.number += 1
+        answer = sitting.calls[sitting.number] = queue.Queue()
+        self.write(sitting, id=sitting.number, method=method, params=params)
+        return answer
+
+    def call(self, sitting, method, params):
+        return self.finish(method, self.begin(sitting, method, params), START_SECONDS)
+
+    @staticmethod
+    def finish(method, answer, seconds):
         try:
-            self.write(id=number, method=method, params=params)
             said = answer.get(timeout=seconds)
         except queue.Empty:
             raise Late("%s took more than %d seconds" % (method, seconds)) from None
-        except AttributeError:
-            raise RuntimeError("the brain was closed") from None
-        finally:
-            calls.pop(number, None)
         if said is None:
             raise RuntimeError("the brain ended during %s" % method)
         if "error" in said:
             raise RuntimeError("%s: %s" % (method, json.dumps(said["error"], ensure_ascii=False)[:300]))
         return said["result"]
 
-    def prompt(self, text, seconds):
-        self.part = ""
-        return self.call("session/prompt", {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]}, seconds)["stopReason"]
+    def prompt(self, asked, sitting, text):
+        with self.changing:
+            if not self.wanted():
+                return None
+            self.part = ""
+            self.serving(True)
+            self.turn = Prompted(asked, sitting, self.begin(sitting, "session/prompt", {"sessionId": sitting.session, "prompt": [{"type": "text", "text": text}]}))
+            return self.turn
 
-    def read(self, process, calls):
+    def read(self, sitting):
         try:
-            with process.stdout as lines:
+            with sitting.process.stdout as lines:
                 for line in lines:
-                    if not self.seats(process):
+                    if self.sitting is not sitting:
                         break
-                    self.take_in(json.loads(line), calls)
+                    self.take_in(json.loads(line), sitting)
         except Exception as e:
-            if self.seats(process):
+            if self.sitting is sitting:
                 self.on_error("두뇌의 말을 읽지 못해 껐습니다: " + self.clean(repr(e))[:200])
-                self.close()
+                self.close(sitting)
         finally:
-            for answer in list(calls.values()):
+            for answer in list(sitting.calls.values()):
                 answer.put(None)
 
-    def seats(self, process):
-        held = self.held
-        return bool(held and held.process is process)
-
-    def take_in(self, said, calls):
+    def take_in(self, said, sitting):
         if "method" not in said:
-            answer = calls.get(said["id"])
+            answer = sitting.calls.pop(said["id"], None)
             if answer:
                 answer.put(said)
         elif said["method"] == "session/update":
-            self.hear(said["params"]["update"])
+            self.hear(said["params"]["update"], sitting)
         elif "id" in said:
-            self.permit(said)
+            self.permit(said, sitting)
 
-    def permit(self, said):
+    def permit(self, said, sitting):
         if said["method"] != "session/request_permission":
-            self.write(id=said["id"], error={"code": -32601, "message": "not offered"})
+            self.write(sitting, id=said["id"], error={"code": -32601, "message": "not offered"})
             return
         wanted, options = said["params"]["toolCall"], said["params"]["options"]
-        if not self.ours(wanted):
-            self.expel(self.name(wanted))
+        if not self.ours(wanted, sitting):
+            self.expel(self.name(wanted), sitting)
             return
         choice = next((o["optionId"] for o in options if o["kind"] == "allow_once"), None)
-        self.write(id=said["id"], result={"outcome": {"outcome": "selected", "optionId": choice} if choice else {"outcome": "cancelled"}})
+        self.write(sitting, id=said["id"], result={"outcome": {"outcome": "selected", "optionId": choice} if choice else {"outcome": "cancelled"}})
 
-    def hear(self, update):
+    def hear(self, update, sitting):
         kind = update["sessionUpdate"]
         if kind == "agent_message_chunk":
             self.part += update["content"].get("text", "")
         elif kind == "tool_call" and self.named(update):
-            self.own.add(update["toolCallId"])
+            sitting.own.add(update["toolCallId"])
             said, self.part = self.part.strip(), ""
             if said:
                 self.tell(said, True)
             elif self.wanted():
                 self.on_bridge(BUSY)
-        elif kind == "tool_call" and self.looking(update):
-            self.looked.add(update["toolCallId"])
-        elif kind in ("tool_call", "tool_call_update") and not self.ours(update):
-            self.expel(self.name(update))
+        elif kind == "tool_call" and self.looking(update, sitting):
+            sitting.looked.add(update["toolCallId"])
+        elif kind in ("tool_call", "tool_call_update") and not self.ours(update, sitting):
+            self.expel(self.name(update), sitting)
 
     def name(self, update):
         return self.clean(str(update.get("title") or update.get("rawInput") or update["toolCallId"]))[:200]
 
-    def expel(self, title):
+    def expel(self, title, sitting):
         self.part = ""
         self.bar(title)
         self.on_error("두뇌가 자비스의 것이 아닌 도구를 불러 껐습니다: %s" % title)
         self.tell(FOREIGN, False)
-        self.stopped = max(self.stopped, self.running)
-        self.serving(False)
-        self.close()
+        with self.changing:
+            self.serving(False)
+            self.turn = None
+        self.close(sitting)
 
     @staticmethod
     def named(update):
@@ -309,16 +348,17 @@ class Mind:
         given = update.get("rawInput") or {}
         return isinstance(given, dict) and "server" not in given and "tool_name" not in given
 
-    def looking(self, update):
-        return self.names_no_tool(update) and update.get("title") in getattr(self.held, "looks", ())
+    def looking(self, update, sitting):
+        return self.names_no_tool(update) and update.get("title") in getattr(sitting.room, "looks", ())
 
-    def ours(self, update):
-        if update["toolCallId"] in self.looked:
+    def ours(self, update, sitting):
+        if update["toolCallId"] in sitting.looked:
             return self.names_no_tool(update)
-        return update["toolCallId"] in self.own and (update.get("rawInput") is None or self.named(update))
+        return update["toolCallId"] in sitting.own and (update.get("rawInput") is None or self.named(update))
 
     def wanted(self):
-        return self.running > self.stopped
+        turn = self.turn
+        return bool(turn and turn.asked.span is self.span)
 
     def clean(self, text):
         for secret in self.secrets:
@@ -333,17 +373,15 @@ class Mind:
     def ask(self, text, kind="voice"):
         if kind == "heartbeat":
             return True
-        self.last, self.left = self.last + 1, self.left + 1
-        self.asks.put((self.last, "(%s) %s" % (kind, " ".join(text.split()))))
+        self.asks.put(jarvis_spare.Asked("(%s) %s" % (kind, " ".join(text.split())), self.span))
         return True
 
     def serve(self):
         while True:
-            turn, text = self.asks.get()
-            self.running = turn
+            asked = self.asks.get()
+            self.turn = Preparing(asked)
             try:
-                if self.wanted():
-                    self.reply_to(text)
+                self.reply_to(asked)
             except Exception as e:
                 if self.wanted():
                     self.on_error("두뇌: " + self.clean(str(e)))
@@ -351,29 +389,37 @@ class Mind:
                     self.close()
                 self.tell(FOREIGN if isinstance(e, Banned) else FAILED, False)
             finally:
-                self.serving(False)
-                self.running, self.part, self.left = 0, "", self.left - 1
+                with self.changing:
+                    self.serving(False)
+                    self.turn, self.part = None, ""
+                self.asks.task_done()
 
-    def reply_to(self, text):
+    def reply_to(self, asked):
+        text, since = asked.text, self.spare.span
+        if not self.wanted():
+            return
         quick = jarvis_quick.answer(text, self.local_tool)
         if quick is not None:
-            self.on_asked(False)
+            self.on_asked(Written.SENT)
             self.tell(quick, False)
             return
         if self.spare.needed():
-            self.on_asked(False)
-            self.spare.answer_now(text.split(") ", 1)[-1])
+            self.on_asked(Written.SENT)
+            self.spare.answer_now(text.split(") ", 1)[-1], since)
             return
         self.open()
+        sitting = self.sitting
         if not self.wanted():
             return
-        self.on_asked(False)
-        self.serving(True)
-        prompt = "%s\n(%s)" % (text, facts() if self.personal() else clock())
-        if self.first_persona:
-            prompt = self.first_persona + "\n\nRequest from the boss:\n" + prompt
-        reason = self.prompt(prompt, self.turn_seconds)
-        self.first_persona = ""
+        self.on_asked(Written.SENT)
+        words = "%s\n(%s)" % (text, facts() if self.personal(sitting) else clock())
+        if sitting.persona:
+            words = sitting.persona + "\n\nRequest from the boss:\n" + words
+        turn = self.prompt(asked, sitting, words)
+        if not turn:
+            return
+        reason = self.finish("session/prompt", turn.answer, self.turn_seconds)["stopReason"]
+        sitting.persona = ""
         said, self.part = self.part.strip(), ""
         if self.wanted() and (not said or reason not in ("end_turn", "max_tokens")):
             raise RuntimeError("no answer: %s" % reason)
@@ -394,21 +440,27 @@ class Mind:
         return self.clean(spoken.strip()) if found and self.wanted() else ""
 
     def working(self):
-        return self.left > 0
+        return self.asks.unfinished_tasks > 0
 
     def interrupt(self):
-        self.stopped, turn = self.last, self.running
-        self.spare.stop()
-        self.serving(False)
-        if not turn or not self.alive():
-            return
-        try:
-            self.note("session/cancel", {"sessionId": self.session})
-        except (OSError, AttributeError):
-            return
-        late = threading.Timer(self.cancel_seconds, lambda: self.close() if self.running == turn else None)
+        with self.changing:
+            self.span, turn = jarvis_spare.Span(), self.turn
+            self.spare.stop()
+            self.serving(False)
+            if not isinstance(turn, Prompted):
+                return
+            try:
+                self.note(turn.sitting, "session/cancel", {"sessionId": turn.sitting.session})
+            except (OSError, ValueError):
+                return
+        late = threading.Timer(self.cancel_seconds, self.put_down, (turn,))
         late.daemon = True
         late.start()
+
+    def put_down(self, turn):
+        with self.changing:
+            if self.turn is turn:
+                self.close(turn.sitting)
 
     def waiting(self):
         return False

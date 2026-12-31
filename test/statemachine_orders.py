@@ -72,7 +72,7 @@ EVENTS = {
     "early": (lambda t, w: w["due"] and w["watched"], early),
     "part": (lambda t, w: w["due"], reply("One.", True)),
     "answer": (lambda t, w: w["due"], reply("Two.", False)),
-    "written": (lambda t, w: w["due"], lambda t: t.written(False)),
+    "written": (lambda t, w: w["due"], lambda t: t.written(talk.Written.SENT)),
 }
 
 

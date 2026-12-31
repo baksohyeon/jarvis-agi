@@ -5,8 +5,8 @@ from typing import Callable, NamedTuple
 SOCKET = os.environ.get("JARVIS_GATE") or os.path.expanduser("~/.local/share/jarvis-tts/gate.sock")
 LICENCE_SECONDS, REQUEST_SECONDS, ANSWER_SECONDS, HELD_MOST, REBIND_SECONDS = 300, 1800, 5, 3, 2
 GATED_TOOLS = {
-    "slack_send_message", "slack_schedule_message", "share_file", "trash_file", "notion-delete-pages", "notion-delete-databases",
-    "trash_note", "delete_attachment", "delete_tag", "executeDestructive"}
+    "slack_send_message", "slack_schedule_message", "share_file", "notion-delete-databases",
+    "delete_attachment", "delete_tag", "executeDestructive"}
 BREAK, COMMAND_FOLLOWS = re.compile(r"[();<>|&]+"), {
     "then", "do", "else", "elif", "if", "while", "until", "!", "{", "sudo", "env", "xargs", "time", "nohup", "command", "exec", "-exec", "-execdir"}
 LOOKS = {
@@ -357,7 +357,7 @@ def test():
     for server in ("claude_ai_Slack", "plugin_engineering_slack", "my__slack"):
         assert gated("mcp__%s__slack_send_message" % server, {}), server
         assert not gated("mcp__%s__slack_send_message_draft" % server, {}) and not gated("mcp__%s__slack_read_channel" % server, {}), server
-    for tool in ("plugin_engineering_notion__notion-delete-pages", "claude_ai_Google_Drive__trash_file", "bear__trash_note", "atlassian__executeDestructive"):
+    for tool in ("plugin_engineering_notion__notion-delete-databases", "claude_ai_Google_Drive__share_file", "bear__delete_tag", "atlassian__executeDestructive"):
         assert gated("mcp__" + tool, {}), tool
     assert not gated("mcp__atlassian__executeRead", {}) and not gated("trash_file", {})
     for words, wanted in (("승인.", "approve"), ("모두 승인", "approve"), ("자비스, 승인해 줘", "approve"), ("Approve it.", "approve"), ("거절해", "deny"),

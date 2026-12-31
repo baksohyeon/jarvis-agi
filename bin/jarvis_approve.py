@@ -183,6 +183,10 @@ def sentence(name: str, outcome: Outcome) -> str:
     never(outcome)
 
 
+def card_of(waiting: Waiting) -> str:
+    return "%s\n\n%s" % (waiting.name, waiting.question)
+
+
 class Desk:
     def __init__(self, show: Callable[[str], None], read: Callable[[str], Pane] = read_pane,
                  press: Callable[[str, bool, str], Union[Pressed, NotDelivered]] = press) -> None:
@@ -207,7 +211,7 @@ class Desk:
             found = now
         if found != self.now:
             self.now = found
-            self.show("%s\n\n%s" % (found.name, found.question) if found else "")
+            self.show(card_of(found) if found else "")
 
     def again(self, agent: str) -> Pane:
         pane = self.read(agent)
@@ -218,17 +222,19 @@ class Desk:
             pane = self.read(agent)
         return pane
 
-    def answer(self, yes: bool) -> Tuple[str, Outcome]:
+    def answer(self, yes: bool, card: str) -> Tuple[str, Outcome]:
         with self.one_at_a_time:
-            return self._answer(yes)
+            return self._answer(yes, card)
 
-    def _answer(self, yes: bool) -> Tuple[str, Outcome]:
+    def _answer(self, yes: bool, card: str) -> Tuple[str, Outcome]:
         shown = self.now
         if not shown:
             return "", NothingAsked()
+        if card != card_of(shown):
+            return card.split("\n")[0], Changed(card, Dialog(shown.question))
         pane = self.again(shown.agent)
         if isinstance(pane, Unreadable):
-            self.show("%s\n\n%s" % (shown.name, shown.question))
+            self.show(card)
             return shown.name, pane
         self.now = None
         self.show("")
@@ -283,32 +289,32 @@ def test():
             queue = panes[agent]
             return queue.pop(0) if len(queue) > 1 else queue[0]
         desk = Desk(shown.append, read, lambda agent, yes, yes_key: pressed.append((agent, yes)) or Pressed(yes))
-        both = {"a": "Alpha", "b": "Beta"}
+        both, answer = {"a": "Alpha", "b": "Beta"}, lambda yes: desk.answer(yes, shown[-1])
         panes.update(a=[first], b=[first])
         desk.look(both)
         desk.look(both)
         assert shown == ["Alpha\n\nrm -r build"] and not pressed, "shown once, never pressed by itself"
-        assert desk.answer(True) == ("Alpha", Pressed(True)) and pressed == [("a", True)] and shown[-1] == ""
-        assert desk.answer(True)[1] == NothingAsked() and len(pressed) == 1, "a second click presses nothing"
+        assert answer(True) == ("Alpha", Pressed(True)) and pressed == [("a", True)] and shown[-1] == ""
+        assert answer(True)[1] == NothingAsked() and len(pressed) == 1, "a second click presses nothing"
         desk.look({"b": "Beta"})
         panes["b"] = [Unreadable("x"), Unreadable("x"), first]
-        assert desk.answer(True) == ("Beta", Pressed(True)), "a window that cannot be read for a moment is read again"
+        assert answer(True) == ("Beta", Pressed(True)), "a window that cannot be read for a moment is read again"
         panes["b"] = [first]
         desk.look({"b": "Beta"})
         panes["b"] = [Unreadable("gone")]
-        assert desk.answer(True) == ("Beta", Unreadable("gone")) and len(pressed) == 2 and desk.now
+        assert answer(True) == ("Beta", Unreadable("gone")) and len(pressed) == 2 and desk.now
         desk.look({"b": "Beta"})
         assert desk.now and shown[-1].startswith("Beta"), "the card stays while the window cannot be read"
         panes["b"] = [other]
-        assert desk.answer(True) == ("Beta", Changed("rm -r build", other)) and len(pressed) == 2
+        assert answer(True) == ("Beta", Changed("rm -r build", other)) and len(pressed) == 2
         panes["b"] = [first]
         desk.look({"b": "Beta"})
         panes["b"] = [NoDialog()]
-        assert desk.answer(True) == ("Beta", Changed("rm -r build", NoDialog())) and len(pressed) == 2
+        assert answer(True) == ("Beta", Changed("rm -r build", NoDialog())) and len(pressed) == 2
         panes["b"] = [Dialog("rm  -r\nbuild")]
         desk.look({"b": "Beta"})
         panes["b"] = [first]
-        assert desk.answer(False) == ("Beta", Pressed(False)), "the same words wrapped another way are the same question"
+        assert answer(False) == ("Beta", Pressed(False)), "the same words wrapped another way are the same question"
         clock = "✻ Working… (%ds · ↓ 1.2k tokens)\n Bash command\n\n   %s\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
         at = lambda seconds, command="touch a": Dialog(dialog(clock % (seconds, command)) or "")
         panes["b"] = [at(1)]
@@ -318,11 +324,11 @@ def test():
         desk.look({"b": "Beta"})
         assert len(shown) == cards, "a ticking clock is not a new card"
         panes["b"] = [at(3)]
-        assert desk.answer(True) == ("Beta", Pressed(True)), "a ticking clock does not refuse the owner"
+        assert answer(True) == ("Beta", Pressed(True)), "a ticking clock does not refuse the owner"
         panes["b"] = [at(4)]
         desk.look({"b": "Beta"})
         panes["b"] = [at(4, "touch b")]
-        assert isinstance(desk.answer(True)[1], Changed), "another command is another question"
+        assert isinstance(answer(True)[1], Changed), "another command is another question"
         gone = Desk(shown.append, read, lambda agent, yes, yes_key: Pressed(yes))
         panes.update(a=[first], b=[other])
         gone.look({"a": "Alpha"})
