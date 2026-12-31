@@ -65,6 +65,26 @@ Jarvis needs none of these. Everything above works without them.
 Use Amp, T3 Code or another ADE? Ask your agent to connect it. The models are `bin/jarvis_approve.py` for approvals, `bin/jarvis_world.py` for the lights, and `bin/jarvis_rex.py` and `bin/jarvis_orca.py` for handing work over.
 Amp, T3 Code 등 다른 ADE를 쓰나요? 에이전트에게 연결해 달라고 시키세요. 본보기는 승인의 `bin/jarvis_approve.py`, 빛의 `bin/jarvis_world.py`, 일 맡기기의 `bin/jarvis_rex.py`와 `bin/jarvis_orca.py`입니다.
 
+## Tools / 도구
+
+Small commands in `bin/` that work on their own. Run one without arguments, or ask your agent how to use it.
+`bin/`에 따로 쓸 수 있는 작은 명령도 있습니다. 쓰는 법은 에이전트에게 물어보세요.
+
+| Command / 명령 | What it does / 하는 일 | Needs / 필요한 것 |
+|---|---|---|
+| `bin/lab` | A full-screen hologram workspace: models you turn with the mouse or your hands, and a fair-ground to take apart / 전체 화면 홀로그램 작업실. 모형을 마우스나 손으로 돌리고, 박람회장을 분해해 봅니다 | |
+| `bin/grab` | Moves windows with a pinch in front of the camera. Experimental / 카메라 앞에서 손으로 집어 창을 옮깁니다. 실험 단계입니다 | Camera and Accessibility permission / 카메라와 손쉬운 사용 권한 |
+| `bin/guard NAME COMMAND` | Restarts a server that dies and says so aloud / 서버가 죽으면 다시 켜고 말로 알립니다 | |
+| `bin/safe-trash PATH` | Moves a folder to the Trash only when nobody is using it / 아무도 쓰지 않는 폴더만 휴지통으로 옮깁니다 | Orca, `trash` |
+| `bin/fleet` | One line for each running agent / 돌고 있는 에이전트를 한 줄씩 보여 줍니다 | Rex or Orca / Rex나 Orca |
+| `bin/verify COMMAND` | Runs a command in a new tab and tells pass, fail and timeout apart / 새 탭에서 실행하고 성공, 실패, 시간 초과를 구분합니다 | Rex, `jq` |
+| `bin/squad "TASK" "TASK"` | Opens two to six `claude` agents in one tab / 한 탭에 `claude` 에이전트 2-6개를 띄웁니다 | Rex, `claude` |
+| `bin/briefing` | Reads today's calendar and Jira work aloud / 오늘 일정과 Jira 일을 읽어 줍니다 | `claude` with Notion and Atlassian connected / Notion과 Atlassian을 연결한 `claude` |
+| `bin/ipad-follow` | Shows the tab that waits for an answer on an iPad / 답을 기다리는 탭을 iPad에 띄웁니다 | Rex, `jq` |
+
+`init.lua` holds key bindings for Rex. It expects this folder at `~/.config/rex`.
+`init.lua`는 Rex 단축키 설정입니다. 이 폴더가 `~/.config/rex`에 있을 때 동작합니다.
+
 ## Looks / 시안
 
 Three other designs, and how to have your agent draw new ones: [looks](looks/README.md)

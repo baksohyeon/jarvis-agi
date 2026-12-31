@@ -1,0 +1,173 @@
+#!/usr/bin/env -S python3 -I
+"""safe-trash <path>...: move to the Trash only what nobody is using. Never deletes.
+
+Refuses all of the paths if any one is held: a process has its cwd or an open file under it, a Claude
+session or Orca agent/terminal works in it, or a git worktree in it has uncommitted changes.
+A check that cannot run also refuses. Other users' processes are not visible without root.
+"""
+import glob, json, os, re, subprocess, sys, unicodedata
+
+CONFIGS = ["~/.claude", "~/.local/share/jarvis-tts/claude"]
+
+
+class Unchecked(Exception):
+    pass
+
+
+def norm(path):
+    # the default macOS volume ignores case and Unicode composition
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+def under(path, root):
+    return (norm(path) + "/").startswith(norm(root).rstrip("/") + "/")
+
+
+def run(*args, **kw):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=60, **kw)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unchecked(f"{args[0]}: {e}")
+
+
+def rex_block(pid):
+    m = re.search(r" REX_BLOCK=(\S+)", run("ps", "eww", "-o", "command=", "-p", pid).stdout)
+    return f" in rex {m.group(1)}" if m else ""
+
+
+def open_files():
+    """(path, who) for every cwd, open file, mapped file and bound socket."""
+    out = run("lsof", "-w", "-n", "-P", "+c0", "-F", "pcfn", encoding="utf-8").stdout
+    held, pid, command, fd = [], "", "", ""
+    for field in out.split("\n"):
+        kind, value = field[:1], field[1:]
+        if kind == "p":
+            pid = value
+        elif kind == "c":
+            command = value
+        elif kind == "f":
+            fd = value
+        elif kind == "n" and value.startswith("/") and pid != str(os.getpid()):
+            # lsof writes non-ASCII bytes as \xNN under a C locale
+            if "\\x" in value:
+                value = re.sub(rb"\\x([0-9a-f]{2})", lambda m: bytes([int(m[1], 16)]), value.encode()).decode(errors="replace")
+            held.append((value, pid, f"pid {pid} ({command}) {'cwd' if fd == 'cwd' else 'open file'}"))
+    if not held:
+        raise Unchecked("lsof returned nothing")
+    return held
+
+
+def claude_sessions():
+    for config in CONFIGS:
+        for path in glob.glob(os.path.expanduser(config) + "/sessions/*.json"):
+            try:
+                with open(path) as f:
+                    s = json.load(f)
+                pid, cwd = int(s["pid"]), s["cwd"]
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except (OSError, ValueError, KeyError) as e:
+                raise Unchecked(f"{path}: {e}")
+            yield os.path.realpath(cwd), f"Claude session {s.get('name') or ''!r} (pid {pid})"
+
+
+def orca(*args):
+    out = run("orca", *args, "--json")
+    try:
+        result = json.loads(out.stdout)["result"]
+    except (ValueError, KeyError):
+        raise Unchecked(f"orca {' '.join(args)}: {(out.stderr or out.stdout).strip()[:120]}")
+    if result.get("truncated"):
+        raise Unchecked(f"orca {' '.join(args)}: list truncated")
+    return result
+
+
+def orca_users():
+    paths = {w["worktreeId"]: w["path"] for w in orca("worktree", "ps", "--limit", "1000")["worktrees"]}
+
+    def where(item):
+        wid = item.get("worktreeId", "")
+        return item.get("worktreePath") or paths.get(wid) or (wid.split("::", 1)[1].split("@@")[0] if "::" in wid else "")
+
+    for kind, items in (("agent", orca("agent", "list")["agents"]),
+                        ("terminal", orca("terminal", "list", "--limit", "1000")["terminals"])):
+        for item in items:
+            if item.get("hostId", item.get("executionHostId", "local")) != "local":
+                continue
+            path = where(item)
+            if not path:
+                raise Unchecked(f"Orca {kind} {item.get('title')!r}: folder unknown")
+            yield os.path.realpath(path), f"Orca {kind} {item.get('title')!r}"
+
+
+def git_problem(root):
+    def fail(e):
+        raise Unchecked(f"cannot read {e.filename}")
+
+    if not os.path.isdir(root):
+        return None
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | {"GIT_OPTIONAL_LOCKS": "0"}
+    for folder, dirs, files in os.walk(root, onerror=fail):
+        if ".git" not in dirs and ".git" not in files:
+            continue
+        status = run("git", "-C", folder, "status", "--porcelain", "--untracked-files=all", env=env)
+        if status.returncode:
+            raise Unchecked(f"git status in {folder}: {status.stderr.strip()[:120]}")
+        if status.stdout:
+            return f"git worktree {folder} has {len(status.stdout.splitlines())} uncommitted change(s)"
+        linked = run("git", "-C", folder, "worktree", "list", "--porcelain", env=env)
+        for entry in re.findall(r"^worktree (.*)$", linked.stdout, re.M):
+            if ".git" in dirs and not under(os.path.realpath(entry), root) and os.path.exists(entry):
+                return f"repository {folder} has a linked worktree at {entry}"
+        if ".git" in dirs:
+            dirs.remove(".git")
+    return None
+
+
+def main(args):
+    args = args[1:] if args[:1] == ["--"] else args
+    if not args or args[0] in ("-h", "--help"):
+        sys.exit(__doc__.strip())
+    targets = []
+    for arg in args:
+        full = os.path.abspath(arg)
+        if not os.path.lexists(full):
+            sys.exit(f"refused: {arg}: does not exist")
+        if os.path.islink(full):
+            sys.exit(f"refused: {arg}: is a symlink; name what it points to, or remove the link yourself")
+        real = os.path.realpath(full)
+        if under(os.path.realpath(os.path.expanduser("~")), real):
+            sys.exit(f"refused: {arg}: is or contains your home folder")
+        targets.append(real)
+    os.chdir("/")  # so that this process and its helpers hold nothing
+    refusals = []
+    try:
+        files = open_files()
+        users = list(claude_sessions()) + list(orca_users())
+        for target in targets:
+            holders = {}
+            for path, pid, who in files:
+                if under(path, target):
+                    holders.setdefault(pid, f"{who}{rex_block(pid)}: {path}")
+            found = list(holders.values()) + list(dict.fromkeys(f"{who} works in {path}" for path, who in users if under(path, target)))
+            problem = git_problem(target)
+            found += [problem] if problem else []
+            if found:
+                more = f"\n  ... and {len(found) - 5} more" if len(found) > 5 else ""
+                refusals.append(f"refused: {target}\n  " + "\n  ".join(found[:5]) + more)
+    except Unchecked as e:
+        sys.exit(f"refused: could not check, nothing moved: {e}")
+    if refusals:
+        sys.exit("\n".join(refusals))
+    for target in targets:
+        if not os.path.lexists(target):
+            continue  # it was inside an earlier one
+        moved = run("trash", target)
+        if moved.returncode:
+            sys.exit(f"trash failed: {target}: {moved.stderr.strip()}")
+        print(f"trashed: {target}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

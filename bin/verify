@@ -1,0 +1,54 @@
+#!/bin/bash
+set -u
+
+readonly TAIL_LINES=80
+limit=10m
+
+not_started() { echo "NOT STARTED: $1"; exit 126; }
+
+if [[ ${1:-} == --for ]]; then
+  limit=${2:-}
+  shift; (($#)) && shift
+fi
+[[ $limit =~ ^[1-9][0-9]*[smh]$ ]] || not_started "--for needs a duration such as 90s, 10m or 1h"
+(($#)) || not_started "usage: verify [--for DURATION] COMMAND..."
+[[ -n ${REX_BLOCK:-} ]] || not_started "not inside a Rex terminal"
+
+created=$(rex run --json --keep-open --focus=false --label "verify: ${1##*/}" -c "$PWD" -- "$@" 2>&1) \
+  || not_started "$created"
+block=$(jq -er '.block_ids[0]' <<<"$created") || not_started "no pane ID from rex run: $created"
+
+ended=$(rex wait "$block" --for "$limit" --json 2>/dev/null)
+code=$(jq -r '.exit_code // empty' <<<"$ended" 2>/dev/null)
+if [[ -z $code ]]; then
+  if process=$(rex block call -b "$block" process 2>/dev/null); then
+    code=$(jq -r '.last_exit.exit_code // empty' <<<"$process")
+    [[ -n $code ]] || code="timeout"
+  else
+    code=lost
+  fi
+fi
+
+case $code in
+  0)       echo "PASS"; status=0 ;;
+  timeout) echo "TIMEOUT after $limit: still running, neither passed nor failed"; status=124 ;;
+  lost)    echo "LOST: the tab went away, result unknown"; exit 125 ;;
+  *)       echo "FAIL exit=$code"; status=1 ;;
+esac
+
+if ! output=$(rex capture -b "$block" --trim --unwrap 2>&1); then
+  echo "(could not read the output: $output)"
+elif [[ -z ${output//[[:space:]]/} ]]; then
+  echo "(no output)"
+else
+  total=$(wc -l <<<"$output" | tr -d ' ')
+  ((total > TAIL_LINES)) && echo "(last $TAIL_LINES of $total lines)"
+  tail -n "$TAIL_LINES" <<<"$output"
+fi
+
+if ((status == 0)); then
+  rex block close "$block" || echo "pane: $block (could not close it)"
+else
+  echo "pane: $block (left open; close with: rex block close $block)"
+fi
+exit "$status"

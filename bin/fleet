@@ -1,0 +1,146 @@
+#!/usr/bin/env -S python3 -I
+"""One line per agent across Orca, rex and local Claude sessions. Read-only.
+
+  fleet [-a]              -a also lists chats idle for more than a day
+  fleet read <name> [n]   last n lines (default 30); <name> is the id or part of the label
+"""
+import glob, json, os, re, subprocess, sys, time
+
+CONFIGS = ["~/.claude", "~/.local/share/jarvis-tts/claude"]
+STATES = {"working": "working", "busy": "working", "shell": "working", "blocked": "WAITING", "waiting": "WAITING",
+          "done": "idle", "idle": "idle"}
+problems = []
+
+
+def run(*args):
+    p = subprocess.run(args, capture_output=True, text=True, timeout=30)
+    if p.returncode:
+        raise RuntimeError((p.stderr or p.stdout).strip().split("\n")[0][:120])
+    return p.stdout
+
+
+def source(name, read):
+    try:
+        return read()
+    except Exception as e:
+        problems.append(f"! {name} not read: {e}")
+        return []
+
+
+def clean(text):
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]", "", text)
+
+
+def orca():
+    result = json.loads(run("orca", "agent", "list", "--json"))["result"]
+    if result.get("truncated"):
+        problems.append("! orca list truncated")
+    hosts = result.get("hostScope", {}).get("omittedHostIds")
+    if hosts:
+        problems.append(f"! {len(hosts)} remote Orca hosts not covered")
+    rows = []
+    for a in result["agents"]:
+        handle, sid = a.get("terminalHandle"), a["orcaSessionId"]
+        state = STATES.get(a.get("state"), "unknown")
+        if state == "working" and a.get("workingMode") == "monitoring":
+            state = "watching"
+        rows.append({"where": "orca", "id": (handle or sid).removeprefix("term_")[:4], "state": state,
+                     "label": f"{a.get('workspace', '')}: {a.get('title') or a.get('agent')}",
+                     "at": a.get("updatedAt", 0) / 1000, "terminal": handle, "session": sid})
+    return rows
+
+
+def sessions():
+    """Live Claude Code processes from their own registry, with the rex block or tmux pane they run in."""
+    found = []
+    for config in CONFIGS:
+        for path in glob.glob(os.path.expanduser(config) + "/sessions/*.json"):
+            try:
+                with open(path) as f:
+                    s = json.load(f)
+                env = subprocess.run(["ps", "eww", "-o", "command=", "-p", str(int(s["pid"]))], capture_output=True, text=True).stdout
+            except (OSError, ValueError, KeyError):
+                continue
+            if "claude" not in env:
+                continue
+            for key, field in (("REX_BLOCK", "block"), ("TMUX_PANE", "pane")):
+                m = re.search(rf" {key}=(\S+)", env)
+                s[field] = m and m.group(1)
+            found.append(s)
+    return found
+
+
+def rex_blocks():
+    blocks = {}
+    for sid in run("rex", "--autostart=false", "ls", "-q").split():
+        for b in json.loads(run("rex", "--autostart=false", "block", "ls", "-s", sid, "--json"))["blocks"]:
+            blocks[b["block_id"]] = b.get("label", "")
+    return blocks
+
+
+def local():
+    blocks = dict(source("rex", rex_blocks))
+    rows = []
+    for s in sessions():
+        # tmux first: a tmux server can hand its panes a REX_BLOCK inherited from elsewhere
+        pane = s.get("tmux") and s.get("pane")
+        block = None if pane else s.get("block")
+        if not (pane or block in blocks):
+            continue  # Orca's own sessions are already listed by orca
+        state = STATES.get(s.get("status"), "unknown")
+        label = s.get("name") or ""
+        if block:
+            label = f"{blocks[block]}: {label}"
+        if state == "WAITING" and s.get("waitingFor"):
+            label += f" ({s['waitingFor']})"
+        rows.append({"where": "tmux" if pane else "rex", "id": block[-4:] if block else str(s["pid"]), "state": state,
+                     "label": label, "at": time.time(), "block": block,
+                     "pane": pane and s["tmux"].split(".")[-1]})
+    return rows
+
+
+def agents():
+    order = {"WAITING": 0, "working": 1, "watching": 2}
+    return sorted(source("orca", orca) + source("claude sessions", local), key=lambda r: (order.get(r["state"], 3), r["where"], -r["at"]))
+
+
+def read(name, count):
+    rows = agents()
+    hits = [r for r in rows if r["id"] == name] or [r for r in rows if name.lower() in r["label"].lower()]
+    if len(hits) != 1:
+        sys.exit("\n".join([f"{len(hits)} agents match {name!r}"] + [line(r) for r in hits] + problems))
+    r = hits[0]
+    if r.get("block"):
+        text = run("rex", "--autostart=false", "capture", "-b", r["block"], "--trim")
+    elif r.get("pane"):
+        text = run("tmux", "capture-pane", "-p", "-t", r["pane"], "-S", f"-{count}")
+    elif r.get("terminal"):
+        out = json.loads(run("orca", "terminal", "read", "--terminal", r["terminal"], "--screen", "--json"))["result"]
+        text = "\n".join(out["terminal"]["tail"])
+    else:
+        text = run("orca", "agent", "read", r["session"])
+    lines = [l.rstrip() for l in clean(text).split("\n") if l.strip() and not re.fullmatch(r"[\s─━═╌]+", l)]
+    print("\n".join(l[:200] for l in lines[-count:]))
+
+
+def line(r):
+    return f"{r['state']:8} {r['where']:4} {r['id']:5} {' '.join(clean(r['label']).split())[:70]}"
+
+
+def main(args):
+    if args[:1] == ["read"] and len(args) in (2, 3) and (len(args) == 2 or args[2].isdigit() and int(args[2]) > 0):
+        return read(args[1], int(args[2]) if len(args) == 3 else 30)
+    if args not in ([], ["-a"]):
+        sys.exit(__doc__.strip())
+    rows = agents()
+    old = [] if args else [r for r in rows if r["state"] == "idle" and time.time() - r["at"] > 86400]
+    for r in rows:
+        if r not in old:
+            print(line(r))
+    if old:
+        print(f"+ {len(old)} idle for over a day (fleet -a)")
+    print("\n".join(problems), end="\n" if problems else "")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,0 +1,173 @@
+#!/usr/bin/python3
+"""grab          Starts hand grabbing: pinch over a window to carry it, flick to send it to another monitor.
+              Linger at a screen edge to snap: sides are halves, corners quarters, top fills,
+              bottom of an ultrawide gives thirds. A hand joining or coming back starts the pointer
+              at the mouse cursor and moves it from there; push past an edge (or flick a window) to go to the next screen.
+              Spread your fingers wide and hold still 1.5 s to make that spot the middle of the screens.
+grab zero     The same, with an ordinary open hand (the app must be running).
+grab calibrate  Sets the reach: hold an open hand at the top left, then at the bottom right.
+grab reset    Forgets the calibration.
+grab hand left|right   The one hand that controls (default right). Show it open for half a second to start.
+The other hand can help (show it open the same way): pinch with it while holding to resize, hold its
+open palm still 1 s to put the window back, make a fist to move at 0.3x, swipe it sideways with nothing
+held to undo the last move.
+grab mode relative|absolute   relative moves like a mouse; absolute (default) is 1:1.
+grab stop     Quits it and turns the camera off (Esc does the same).
+grab test     Synthetic hand on a window made for the test; no camera, no other window is touched.
+              With --headless the window exists only in memory and nothing appears on screen.
+grab --build  Compiles the app, only when grab.swift has changed.
+Needs Camera and Accessibility permission for "Jarvis Grab". Log: ~/.local/share/jarvis-tts/grab/grab.log
+"""
+import hashlib, json, os, secrets, signal, subprocess, sys, tempfile, time
+
+HOME = os.path.expanduser("~/.local/share/jarvis-tts/grab")
+APP = os.path.join(HOME, "Jarvis Grab.app")
+BINARY = APP + "/Contents/MacOS/grab"
+CERT = "Jarvis Grab Local"
+LOGIN = os.path.expanduser("~/Library/Keychains/login.keychain-db")
+SOURCE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "grab.swift")
+PLIST = """<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.jarvis.grab</string><key>CFBundleName</key><string>Jarvis Grab</string>
+<key>CFBundleExecutable</key><string>grab</string><key>CFBundlePackageType</key><string>APPL</string><key>LSUIElement</key><true/>
+<key>NSCameraUsageDescription</key><string>손으로 창을 옮길 때만 카메라로 손을 봅니다. 영상은 저장하거나 보내지 않습니다.</string>
+</dict></plist>"""
+
+
+def certificate():
+    """SHA-1 of the signing certificate in the login keychain, or None."""
+    out = subprocess.run(["security", "find-certificate", "-c", CERT, "-Z", LOGIN], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        if line.startswith("SHA-1 hash:"):
+            return line.split(":")[1].strip()
+    return None
+
+
+def make_certificate():
+    """A self-signed code signing certificate in the login keychain, so macOS keeps the permissions across
+    rebuilds. The key exists on disk only encrypted-for-import, in a private folder removed right after."""
+    with tempfile.TemporaryDirectory() as d:
+        env = dict(os.environ, P12=secrets.token_hex(16))
+        with open(d + "/cnf", "w") as f:
+            f.write("[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=%s\n[v3]\n"
+                    "basicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\n"
+                    "extendedKeyUsage=critical,codeSigning\n" % CERT)
+        run = lambda *a: subprocess.run(a, check=True, capture_output=True, env=env, cwd=d)
+        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-passout", "env:P12", "-days", "3650",
+            "-keyout", "key.pem", "-out", "cert.pem", "-config", "cnf")
+        run("openssl", "pkcs12", "-export", "-legacy", "-inkey", "key.pem", "-passin", "env:P12", "-in", "cert.pem",
+            "-out", "id.p12", "-passout", "env:P12")
+        run("security", "import", "id.p12", "-k", LOGIN, "-P", env["P12"], "-T", "/usr/bin/codesign")
+
+
+def pid():
+    """The running app's process id, or None. The pid file alone may be stale."""
+    try:
+        with open(HOME + "/pid") as f:
+            number = int(f.read())
+    except (OSError, ValueError):
+        return None
+    command = subprocess.run(["ps", "-p", str(number), "-o", "command="], capture_output=True, text=True).stdout
+    return number if BINARY in command else None
+
+
+def build():
+    """Rebuilds only on a source change. The new app is signed aside and swapped in whole, so a refused
+    or unanswered keychain question leaves the old one as it was."""
+    with open(SOURCE, "rb") as f:
+        digest = hashlib.sha256(f.read() + PLIST.encode()).hexdigest()
+    stamp = HOME + "/built"
+    if os.path.exists(BINARY) and os.path.exists(stamp):
+        with open(stamp) as f:
+            if f.read() == digest:
+                return
+    if not certificate():
+        make_certificate()
+    os.makedirs(HOME, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=HOME) as folder:
+        staged = folder + "/Jarvis Grab.app"
+        os.makedirs(staged + "/Contents/MacOS")
+        with open(staged + "/Contents/Info.plist", "w", encoding="utf-8") as f:
+            f.write(PLIST)
+        subprocess.run(["xcrun", "swiftc", "-suppress-warnings", "-O", "-o", staged + "/Contents/MacOS/grab", SOURCE], check=True)
+        try:
+            subprocess.run(["codesign", "--force", "--sign", certificate(), staged], check=True, timeout=240)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            sys.exit("signing was not allowed: run bin/grab --build again and click Always Allow")
+        if os.path.exists(APP):
+            os.rename(APP, folder + "/old.app")
+        os.rename(staged, APP)
+    with open(stamp, "w") as f:
+        f.write(digest)
+
+
+def tell(sig):
+    number = pid()
+    if number:
+        os.kill(number, sig)
+    return number
+
+
+def settings(change):
+    """Rewrites the saved calibration and has a running app read it again."""
+    path = HOME + "/calibration.json"
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {"center": [0.89, 0.5], "halfX": 0.53}
+    change(data)
+    os.makedirs(HOME, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(data, f)
+    tell(signal.SIGHUP)
+
+
+def stop():
+    number = pid()
+    if not number:
+        return "not running"
+    os.kill(number, signal.SIGTERM)
+    for _ in range(60):
+        if not pid():
+            return "stopped, camera off"
+        time.sleep(.05)
+    os.kill(number, signal.SIGKILL)
+    return "did not answer, killed (camera off)"
+
+
+if __name__ == "__main__":
+    what = sys.argv[1:]
+    if what == ["stop"]:
+        print(stop())
+    elif what in (["zero"], ["calibrate"]):
+        sent = tell(signal.SIGUSR1 if what == ["zero"] else signal.SIGUSR2)
+        print("follow the message on screen" if sent else "not running: start it with bin/grab")
+    elif what == ["reset"]:
+        def clear(d):
+            d.update(center=[0.89, 0.5], halfX=0.53)
+            d.pop("halfY", None)
+        settings(clear)
+        print("calibration reset")
+    elif len(what) == 2 and what[0] == "mode" and what[1] in ("relative", "absolute"):
+        settings(lambda d: d.update(relative=what[1] == "relative"))
+        print("mode: " + what[1])
+    elif len(what) == 2 and what[0] == "hand" and what[1] in ("left", "right"):
+        settings(lambda d: d.update(hand=what[1]))
+        print("control hand: " + what[1])
+    elif what == ["--build"]:
+        build()
+    elif what in (["test"], ["test", "--headless"]):
+        # built aside, so testing never replaces the app that holds the permissions
+        with tempfile.TemporaryDirectory() as folder:
+            binary = folder + "/grabtest"
+            subprocess.run(["xcrun", "swiftc", "-suppress-warnings", "-O", "-o", binary, SOURCE], check=True)
+            sys.exit(subprocess.run([binary, "--test"] + what[1:]).returncode)
+    elif what in ([], ["start"]):
+        if pid():
+            print("already running")
+        else:
+            build()
+            subprocess.run(["open", "-g", APP], check=True)
+            print("started. Esc or bin/grab stop quits.")
+    else:
+        print(__doc__)

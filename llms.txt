@@ -64,7 +64,6 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - Another hologram: move the shader and shapes of a file in `looks/` into `bin/hologram.swift`, then run `bin/setup`. Do not run a file in `looks/` in its place, because clicking to approve does not work there.
 - Button bar under the hologram: right-click the hologram to hide it or bring it back.
 - Microphone: mute with the bar under the hologram or Ctrl+Option+M. Hold to talk: right-click the hologram, choose 눌러서 말하기, then hold Ctrl+Option+T.
-- Off until the user asks: speaking up about something worth saying (`python3 bin/jarvis_thought.py on`), and a short summary of past conversations for the brain (`python3 bin/jarvis_memory.py on`, direct connection only). Run these while Jarvis is off.
 - How readily it speaks up about waiting agents: `python3 bin/jarvis_interrupt.py eager`, `normal` or `quiet`.
 - Calendar and mail: with the direct connection, the user connects them in the agent with `/mcp`. The agents from `brains.json` have none yet; see "Brain".
 - Rex and Orca are optional. With them, Jarvis shows approval requests from other coding agents. A brain from `brains.json` can also list the agents there, start a new one, hand a task to one whose input is ready, and read its recent output. Tried in Rex with Codex, Grok, Cursor, Muse, Antigravity, Claude Code and OpenClaude; in Orca, with fewer agents.
@@ -73,6 +72,8 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 
 - Errands are Jarvis's to-do list, not a feature of any brain. What the user asks for and Jarvis cannot finish at once is kept in a [beads](https://github.com/gastownhall/beads) store of its own, `~/.local/share/jarvis-tts/beads`, apart from any beads the user already has. Read it with `BD_DISABLE_METRICS=1 bd -C ~/.local/share/jarvis-tts/beads list`. beads is required.
 - `bin/setup` creates the store and moves the lines of an older `errands.md` into it, keeping the old file as `errands.md.moved`. After an update, run `bin/setup` again; until then the errands cannot be read.
+- Each message to the brain names the errands to do now, taken from `bd ready`, and the ones already in progress. Errands put off or blocked by another errand are left out of those and given as a count; one past its deadline is named all the same. A sealed brain chosen without `--share-notes` is not sent this line.
+- An errand can have a deadline, and one that has passed is marked OVERDUE. An errand can be put off until a time, and it comes back by itself. The user only speaks. Sealed and spare brains do this with errand_list, errand_add, errand_note, errand_due, errand_defer, errand_resume and errand_close.
 - Every brain records and reads errands. A directly connected agent runs `bd` itself. An agent from `brains.json` stays sealed and uses Jarvis's errand tools. Without `--share-notes` it reads back only the titles of errands recorded by its own company; with it, all open errands and their notes. The spare brain uses the same tools on this Mac.
 - Only a directly connected agent carries on with errands by itself. Sealed brains act on them when the user speaks to them.
 - Jarvis turns off `bd`'s anonymous usage metrics for its own calls. The user's own `bd` settings are not changed.
@@ -80,6 +81,8 @@ Delete the clips afterwards. The voice print stays in `~/.local/share/jarvis-tts
 - `bin/setup` prepares a backup in `~/.local/share/jarvis-tts/beads-backup` and stops with an error if it cannot. Jarvis backs the store up again after each change made with its tools and once a minute while it is idle. A failed backup is told to the brain and shown by `bin/setup --check`. The backup is on the same disk: it protects against a damaged store, not against a lost Mac.
 - To restore, ask the user, rename `~/.local/share/jarvis-tts/beads` if it exists and run `bin/setup`. With no store there, it makes one and fills it from the backup. If that fails it stops and leaves the backup as it was. Do not run `bd init` in the store yourself: `bin/setup` then takes it for a new store and moves the old backup aside to `beads-backup.old-DATE`.
 - To restore from another backup folder, run `bin/setup` first, because `bd backup restore` needs a store that is already initialised: `BEADS_DIR=~/.local/share/jarvis-tts/beads/.beads bd backup restore FOLDER --force`. This overwrites the store and makes FOLDER its backup destination, so set it back with `BEADS_DIR=~/.local/share/jarvis-tts/beads/.beads bd backup init ~/.local/share/jarvis-tts/beads-backup`.
+
+- Do not run `bd` compact, gc, prune, purge, sync or push on this store. Jarvis does not use them. To try something out, use a temporary `HOME`.
 
 ## Memories
 
@@ -93,12 +96,18 @@ A fact that can change (a terminal id, a connector's state, which workspace) is 
 
 - What is missing: `bin/setup --check`
 - App log: `~/Library/Logs/jarvis.log`
-- Slow answers: `bin/jarvis-latency` shows where the time went in each turn. It keeps numbers only, in `~/.local/share/jarvis-tts/latency.jsonl`.
+- Slow answers: `bin/jarvis-latency` shows where the time went in each turn. It keeps numbers only, in `~/.local/share/jarvis-tts/latency.jsonl`. With the direct connection, `bin/jarvis-latency --brain` shows per day how long the brain took to its first words, its tools, errors and input tokens, from the transcripts on this Mac.
 - No reaction to the name: check the microphone permission and the input device in System Settings.
 - Keep the approval gate `bin/jarvis_gate.py` on. It holds only the short list in that file, such as `rm -r` and forced pushes. It is not a sandbox: other commands and connectors can run without asking, and the user's own agent settings, deny rules and hooks are not loaded. Tell the user this before the first start. This paragraph is about the direct connection. For the agents from `brains.json`, see "Brain".
+
+## Tools
+
+- `README.md` lists the small commands in `bin/` and what each one needs. `bin/setup` builds `bin/lab` only; `bin/grab` builds itself the first time and makes a signing certificate of its own in the login keychain, so tell the user before you start it.
+- `init.lua` is a Rex configuration whose paths point to `~/.config/rex`. Offer it only to Rex users, do not overwrite a configuration they have, and use it with this folder cloned or linked there.
+- `~/.config/rex/protected-folders`, one path on each line, names folders where `bin/squad` and `init.lua` start no agent.
 
 ## Changing the code
 
 - Write code without comments.
 - Run `bin/jarvis --test`, `bin/converse --test`, `python3 bin/jarvis_gate.py --test`, `test/types` and `test/run`.
-- `reports/statemachine.md` describes the states. Its fingerprint must match the code, and a test checks that.
+- `reports/statemachine.md` describes the states. Its transition table must match the code, and a test checks that.

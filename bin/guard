@@ -1,0 +1,22 @@
+#!/bin/bash
+set -uo pipefail
+if (($# < 2)); then echo "usage: guard NAME COMMAND..." >&2; exit 2; fi
+SPEAK=${GUARD_SPEAK:-$(cd "$(dirname "$0")" && pwd)/speak}
+MAX_FAST=5 FAST_SECONDS=10
+name=$1; shift
+fast=0
+tell() { printf '\n[guard %s] %s\n' "$(date +%T)" "$1"; "$SPEAK" "$1" >/dev/null 2>&1 & }
+trap 'echo; echo "[guard] 멈춤"; exit 130' INT
+while :; do
+  started=$SECONDS
+  "$@"
+  code=$?
+  if ((code == 0)); then echo "[guard] $name 정상 종료"; exit 0; fi
+  if ((SECONDS - started < FAST_SECONDS)); then fast=$((fast + 1)); else fast=0; fi
+  if ((fast >= MAX_FAST)); then
+    tell "Boss, $name keeps crashing. I have stopped restarting it. It needs your attention."
+    exit "$code"
+  fi
+  tell "Boss, $name went down with exit code $code. Restarting it now."
+  sleep "${GUARD_DELAY:-$fast}"
+done

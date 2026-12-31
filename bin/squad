@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+
+PROTECTED_FOLDERS = os.path.expanduser("~/.config/rex/protected-folders")
+
+
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True).returncode == 0
+
+
+def protected_root(cwd):
+    try:
+        with open(PROTECTED_FOLDERS, encoding="utf-8") as f:
+            roots = [os.path.realpath(os.path.expanduser(line.strip())) for line in f if line.strip()]
+    except FileNotFoundError:
+        return None
+    return next((r for r in roots if (cwd + "/").startswith(r + "/")), None)
+
+
+def tile(blocks, direction="horizontal"):
+    if len(blocks) == 1:
+        return {"block": blocks[0]}
+    half = (len(blocks) + 1) // 2
+    other = "vertical" if direction == "horizontal" else "horizontal"
+    return {"split": {"direction": direction, "ratio": half / len(blocks),
+                      "before": tile(blocks[:half], other), "after": tile(blocks[half:], other)}}
+
+
+def main():
+    args = sys.argv[1:]
+    dry = args[:1] == ["--dry-run"]
+    tasks = [t for t in args[dry:] if t.strip()]
+    if not 2 <= len(tasks) <= 6:
+        sys.exit("usage: squad [--dry-run] TASK TASK...   (2 to 6 tasks, each in quotes)")
+    cwd = os.path.realpath(os.getcwd())
+    root = protected_root(cwd)
+    if root:
+        sys.exit("%s is listed in %s, so squad starts nothing there." % (root, PROTECTED_FOLDERS))
+    isolated = git("rev-parse", "--verify", "HEAD")
+    if not isolated:
+        print("Not a git repository with commits: these Claudes share one folder.", file=sys.stderr)
+    blocks = []
+    for n, task in enumerate(tasks, 1):
+        tree = ["--worktree", "squad-%s-%d" % (time.strftime("%m%d-%H%M%S"), n)] if isolated else []
+        blocks.append({"flavor": "com.superlogical.terminal.shell", "label": "%d. %s" % (n, task[:30]),
+                       "options": {"command": ["claude", *tree, "--", task], "cwd": cwd}})
+    request = {"window_label": "SQUAD " + os.path.basename(cwd), "focus": True, "layout": tile(blocks)}
+    if dry:
+        print(json.dumps(request, ensure_ascii=False))
+        return
+    session = os.environ.get("REX_SESSION") or os.environ.get("REX_BLOCK")
+    if not session:
+        sys.exit("Run squad inside a Rex terminal.")
+    sys.exit(subprocess.run(["rex", "api", "call", "--session", session, "session.new_window",
+                             json.dumps(request)]).returncode)
+
+
+main()

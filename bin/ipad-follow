@@ -1,0 +1,62 @@
+#!/bin/bash
+set -uo pipefail
+CLIENT=${REX_FOLLOW_CLIENT:-iPad}
+QUIET_SECONDS=${REX_FOLLOW_QUIET:-10}
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
+
+pane_being_typed_in() {
+  local me session block pid tty
+  me=$(rex client inspect "$CLIENT" --json </dev/null | jq -r '.client.client_id // empty')
+  [[ -n $me ]] || return 1
+  while read -r session; do
+    while read -r block; do
+      rex block call -s "$session" -b "$block" size </dev/null 2>/dev/null |
+        jq -e --arg c "$me" 'any(.desired[]?; .client_id == $c)' >/dev/null || continue
+      pid=$(rex block call -s "$session" -b "$block" process </dev/null 2>/dev/null | jq -r '.child.pid // empty')
+      [[ -n $pid ]] || continue
+      tty=$(ps -o tty= -p "$pid" | tr -d ' ')
+      [[ -c /dev/$tty ]] || continue
+      (($(date +%s) - $(stat -f %a "/dev/$tty") < QUIET_SECONDS)) && { echo "$block"; return 0; }
+    done < <(rex block ls -s "$session" --json </dev/null | jq -r '.blocks[].block_id')
+  done < <(rex ls --json </dev/null | jq -r '.sessions[].session_id')
+  return 1
+}
+
+blocked() {
+  rex block call -s "$1" -b "$2" program_status </dev/null 2>/dev/null |
+    jq -e 'any(.records[]?; .state == "blocked" and .app == "claude-code")' >/dev/null
+}
+
+show() {
+  local session=$1 block=$2 window out busy last=
+  while busy=$(pane_being_typed_in); do
+    [[ $busy == "$last" ]] || log "typing in $busy, so $block waits"
+    last=$busy
+    sleep 2
+  done
+  if ! blocked "$session" "$block"; then log "$block no longer needs an answer"; return; fi
+  window=$(rex session inspect "$session" --json </dev/null | jq -r --arg b "$block" \
+    'first(.windows[] | select(any(.layers[].blocks[]; .block_id == $b)) | .window_id) // empty')
+  if [[ -z $window ]]; then log "no tab holds $block"; return; fi
+  if out=$(rex -C "$CLIENT" "do" session.select session_id="$session" window_id="$window" </dev/null 2>&1); then
+    log "showed $window for $block"
+  else
+    log "could not switch $CLIENT: $out"
+  fi
+}
+
+log "watching for $CLIENT"
+rex events --all --json | jq -r --unbuffered -n '
+  foreach (inputs | select(.type == "session_event") | .payload
+      | select(.event.type == "block_event" and .event.payload.name == "program_status_changed")
+      | {s: .session_id, b: .event.payload.block_id, p: .event.payload.payload}) as $e
+    ({seen: {}, hit: false};
+     ($e.b + "/" + ($e.p.id // "")) as $k
+     | ($e.p.record.state == "blocked" and $e.p.record.app == "claude-code") as $blocked
+     | .hit = ($blocked and (.seen[$k] | not))
+     | if $blocked then .seen[$k] = true else del(.seen[$k]) end;
+     if .hit then "\($e.s) \($e.b)" else empty end)' |
+while read -r session block; do show "$session" "$block"; done
+log "event stream ended"
+exit 1
