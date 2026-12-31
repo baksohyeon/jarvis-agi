@@ -4,6 +4,7 @@ BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 
 os.makedirs(os.path.expanduser("~/.cache"), exist_ok=True)
 sys.path.insert(0, BIN)
 import jarvis_acp as acp, jarvis_desk, jarvis_gate, jarvis_seal, jarvis_talk
+jarvis_talk.HOLOGRAM = "/usr/bin/false"
 
 TOKEN = "tok-abcdefghijklmnopqrstuvwxyz0123456789"
 STAND_IN = r'''
