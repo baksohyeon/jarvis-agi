@@ -102,7 +102,7 @@ A fact that can change (a terminal id, a connector's state, which workspace) is 
 
 ## Tools
 
-- `README.md` lists the small commands in `bin/` and what each one needs. `bin/setup` builds `bin/lab` only; `bin/grab` builds itself the first time and makes a signing certificate of its own in the login keychain, so tell the user before you start it.
+- `README.md` lists the small commands in `bin/` and what each one needs. `bin/setup` builds `bin/lab` only; `bin/grab` builds itself the first time and makes a signing certificate of its own in the login keychain, so tell the user before you start it. Its aim is still rough; `design/grab-spec.md` lists what is known to go wrong.
 - `init.lua` is a Rex configuration whose paths point to `~/.config/rex`. Offer it only to Rex users, do not overwrite a configuration they have, and use it with this folder cloned or linked there.
 - `~/.config/rex/protected-folders`, one path on each line, names folders where `bin/squad` and `init.lua` start no agent.
 

@@ -73,7 +73,7 @@ Small commands in `bin/` that work on their own. Run one without arguments, or a
 | Command / 명령 | What it does / 하는 일 | Needs / 필요한 것 |
 |---|---|---|
 | `bin/lab` | A full-screen hologram workspace: models you turn with the mouse or your hands, and a fair-ground to take apart / 전체 화면 홀로그램 작업실. 모형을 마우스나 손으로 돌리고, 박람회장을 분해해 봅니다 | |
-| `bin/grab` | Moves windows with a pinch in front of the camera. Experimental / 카메라 앞에서 손으로 집어 창을 옮깁니다. 실험 단계입니다 | Camera and Accessibility permission / 카메라와 손쉬운 사용 권한 |
+| `bin/grab` | Moves windows with a pinch in front of the camera / 카메라 앞에서 손으로 집어 창을 옮깁니다 | Camera and Accessibility permission / 카메라와 손쉬운 사용 권한 |
 | `bin/guard NAME COMMAND` | Restarts a server that dies and says so aloud / 서버가 죽으면 다시 켜고 말로 알립니다 | |
 | `bin/safe-trash PATH` | Moves a folder to the Trash only when nobody is using it / 아무도 쓰지 않는 폴더만 휴지통으로 옮깁니다 | Orca, `trash` |
 | `bin/fleet` | One line for each running agent / 돌고 있는 에이전트를 한 줄씩 보여 줍니다 | Rex or Orca / Rex나 Orca |
