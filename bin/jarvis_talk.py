@@ -86,6 +86,9 @@ QUIET_SECONDS = 60
 BEAR = json.dumps({"mcpServers": {"bear": {"command": "/Applications/Bear.app/Contents/MacOS/bearcli", "args": ["mcp-server"]}}} if os.path.exists("/Applications/Bear.app/Contents/MacOS/bearcli") else {"mcpServers": {}})
 STOP = re.compile(r"^(자비스[ ,]*)?(그만\s*(해|해줘|해 줘|하세요|좀)?|멈춰\s*(줘)?|스톱|조용|조용히 해|닥쳐|됐어|stop|stop it|quiet|be quiet|shut up|cancel)[ .!]*$", re.I)
 
+# Ending the talk puts him in standby; STOP only silences him and he stays listening.
+FAREWELL = re.compile(r"^((자비스|그래|이제|오케이|okay|ok)[ ,.]*)*((대화\s*)?(종료|끝)\s*(해|해줘|해 줘|하자|할게)?|잘\s*자|대기\s*(해|해줘|모드)|good\s*night|good\s*bye|bye|go to sleep|stand\s*by)[ .!~]*$", re.I)
+
 
 def korean_part(text):
     found = re.search(r"(?ms)^\s*KO:\s*(.+?)(?=^\s*---+\s*$|\Z)", text)
@@ -1501,6 +1504,15 @@ class Talk:
             self.behind(self.dictate)
             return
         self.go("listening")
+        if not image and FAREWELL.match((asked or text).strip()):
+            with self.turn:
+                self.pending, self.stopped, self.quiet_until = False, True, time.time() + QUIET_SECONDS
+                self.order(hush=True)
+            self.note(mark + text)
+            self.go("standby")
+            self.brain.drop()
+            self.brain.interrupt()
+            return
         if not image and STOP.match((asked or text).strip()):
             with self.turn:
                 self.pending, self.stopped, self.quiet_until = False, True, time.time() + QUIET_SECONDS

@@ -276,6 +276,16 @@ class Others(Case):
             t.event({"event": "stranger"})
             self.assertLess(time.time() - t.heard_at, 5)
 
+    def test_ending_the_talk_goes_to_standby(self):
+        for words, mode in (("종료", "standby"), ("그래, 이제 종료해 줘", "standby"), ("자비스 잘 자", "standby"), ("Good night.", "standby"),
+                            ("그만", "listening"), ("종료 버튼이 어디 있어", "listening")):
+            with self.subTest(words):
+                t, did = self.awake("hearing")
+                t.brain.ask = lambda *a: True
+                t.brain.take = t.brain.interrupt = t.brain.drop = lambda: None
+                t.event({"event": "heard", "text": words, "cut": ""})
+                self.assertEqual(t.mode == "standby", mode == "standby", t.mode)
+
     def test_words_are_shown_only_when_the_voice_is_known(self):
         t, did = self.awake()
         t.event({"event": "speech", "over": False})
@@ -900,6 +910,19 @@ class EngineMicrophone(unittest.TestCase):
                                           Owner=lambda: types.SimpleNamespace(is_speaking=lambda sound: True)):
             c.frames(types.SimpleNamespace(read=lambda n: frames.pop() if frames else b""))
         self.assertAlmostEqual(time.time() - c.ended_at, converse.LONG_FRAMES * converse.FRAME / 16000, delta=.2)
+
+    def test_the_owner_known_late_still_interrupts_him(self):
+        converse, np, events = self.converse, self.converse.np, []
+        c = converse.Conversation("/nonexistent")
+        c.todo.append("A long answer.")
+        c.now = "A long answer."
+        c.order = lambda line: None
+        frames = [np.zeros(converse.FRAME, np.int16).tobytes()] * 230    # 7 s of speech over him
+        with unittest.mock.patch.multiple(converse, emit=lambda event, **more: events.append(event), Detector=lambda: lambda frame: .9,
+                                          Owner=lambda: types.SimpleNamespace(is_speaking=lambda sound: len(sound) > 6 * 16000)):
+            c.frames(types.SimpleNamespace(read=lambda n: frames.pop() if frames else b""))
+        self.assertIn("speech", events)
+        self.assertTrue(c.hold)
 
     def test_letting_go_of_the_key_sends_what_was_said(self):
         events, turns, _, c = self.run_frames(["held"] * 20 + ["released"] * 5)
