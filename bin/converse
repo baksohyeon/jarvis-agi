@@ -32,6 +32,7 @@ START_REST, SURE_REST = 2, .35
 VOICE_SECONDS = 4
 PRE_ROLL, MAX_FRAMES = 16, 1900
 OWNER_CHECKS, OWNER_CHECK_FRAMES = 20, 12    # 8 s: over his voice a sentence can take that long to be known as the owner's
+NOT_OWNER, NOT_OWNER_AFTER = .25, 3    # this unlike the owner on the third check (1.2 s), a pause is given up
 EARLY_CHECKS = 3
 GIVE_UP_AFTER, DEVICE_WAIT_SECONDS = 5, 10
 SURE_WORDS, UNSURE = -1, -1.6
@@ -140,7 +141,10 @@ class Turns:
     def feed(self, frame, sure, speaking, resting=False):
         if self.kept is None:
             self.before.append(frame)
-            self.run = self.run + 1 if sure >= (SURE_BARGE if speaking else SURE_REST if resting else SURE) else 0
+            if sure >= (SURE_BARGE if speaking else SURE_REST if resting else SURE):
+                self.run += 1
+            elif not speaking or sure < SURE:    # over his voice, one weaker frame does not start the count again
+                self.run = 0
             if self.run < (START_BARGE if speaking else START_REST if resting else START):
                 return None
             self.kept, self.run, self.silent, self.pieces = list(self.before), 0, 0, ()
@@ -326,7 +330,7 @@ class Owner:
         self.seconds = seconds
         if found is None:
             return False
-        alike = float(found @ self.voice)
+        alike = self.alike = float(found @ self.voice)
         mine = alike >= (ALIKE_SHORT if seconds < SHORT_SECONDS else ALIKE)
         print("%s voice %.2f %.1fs %s" % (time.strftime("%H:%M:%S"), alike, seconds, "owner" if mine else "other"), file=sys.stderr, flush=True)
         return mine
@@ -354,6 +358,7 @@ class Conversation:
         self.changed = threading.Condition()
         self.hold, self.finished = False, threading.Event()
         self.turn, self.held_at = 0, 0
+        self.ducked = False    # paused on a sound over his voice, before knowing whose it is
         self.trouble, self.deserted, self.deaf = "", False, False
         self.sounds, self.audio = queue.Queue(), None
         self.shape, self.began = [], 0
@@ -480,7 +485,7 @@ class Conversation:
             elif self.hold:
                 self.began += time.time() - self.held_at
                 self.order("resume")
-            self.hold = False
+            self.hold = self.ducked = False
             self.changed.notify_all()
             return cut
 
@@ -557,15 +562,21 @@ class Conversation:
         if text.strip(" .") and text.strip(" .") not in INVENTED:
             emit("words", text=text)
 
+    def duck(self):
+        """Quiet at once when someone speaks over him; whose voice it was is found out afterwards."""
+        if not self.hold:
+            self.pause()
+            self.ducked = self.hold
+
     def partial(self, turns, speaking):
         if not turns.kept or len(turns.kept) < self.captioned:    # a new sentence
             self.captioned = 0
-        if self.hold and not self.resting and turns.kept and len(turns.kept) - self.captioned >= PARTIAL_FRAMES and self.sounds.empty():
+        if self.hold and not self.ducked and not self.resting and turns.kept and len(turns.kept) - self.captioned >= PARTIAL_FRAMES and self.sounds.empty():
             self.captioned = len(turns.kept)
             self.sounds.put((turns.so_far(), speaking, False, (), {}, None))
 
     def settle(self, text, speaking, mine, named=False):
-        paused = self.hold
+        paused = self.hold and not self.ducked    # a pause nobody was told of is undone without a word
         if not mine:
             self.resume(drop=False)
             if paused:
@@ -698,7 +709,10 @@ class Conversation:
                 if owner.is_speaking(turns.so_far()):
                     doubted = 0
                     self.pause()
+                    self.ducked = False
                     emit("speech", over=True)
+                elif self.ducked and (not doubted or doubted <= OWNER_CHECKS - NOT_OWNER_AFTER and getattr(owner, "alike", 1) < NOT_OWNER):
+                    self.resume(drop=False)
             if early and turns.kept and len(turns.kept) >= PRE_ROLL + OWNER_CHECK_FRAMES * early:
                 early = whose(owner.is_speaking(turns.so_far()), early)
             guess = self.words or (self.guess[1] if drafted and self.guess[0] == drafts else "")
@@ -720,6 +734,8 @@ class Conversation:
                 if not doubted:
                     self.pause()
                     emit("speech", over=False)
+                else:
+                    self.duck()
             elif result is not None:
                 same = drafted and turns.resumed == 0
                 ended = time.time(), turns.limit * FRAME / 16000, guess[-12:]

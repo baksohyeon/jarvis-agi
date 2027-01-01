@@ -90,6 +90,11 @@ STOP = re.compile(r"^(자비스[ ,]*)?(그만\s*(해|해줘|해 줘|하세요|�
 FAREWELL = re.compile(r"^((자비스|그래|이제|오케이|okay|ok)[ ,.]*)*((대화\s*)?(종료|끝)\s*(해|해줘|해 줘|하자|할게)?|잘\s*자|대기\s*(해|해줘|모드)|good\s*night|good\s*bye|bye|go to sleep|stand\s*by)[ .!~]*$", re.I)
 
 
+# Claude Code's dictation sends the microphone to a cloud recogniser, without the echo canceller. This Mac's
+# own recogniser does the captions and the text; JARVIS_DICTATION=1 brings dictation back.
+DICTATION = os.environ.get("JARVIS_DICTATION") == "1"
+
+
 def korean_part(text):
     found = re.search(r"(?ms)^\s*KO:\s*(.+?)(?=^\s*---+\s*$|\Z)", text)
     return " ".join(found[1].split()) if found else ""
@@ -407,6 +412,8 @@ class Brain:
         return recording(self.screen())
 
     def dictate(self):
+        if not DICTATION:
+            return
         with self.hands:
             if not self.alive() or self.waiting() or self.dictating():
                 return

@@ -169,6 +169,12 @@ class Approvals(Case):
         b.ask("hello")
         self.assertEqual([k for _, k in term.keys].count("Enter"), 1)
 
+    def test_dictation_stays_off_unless_asked_for(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane, term.screen = "brain", 1, "❯ \n"
+        b.dictate()
+        self.assertEqual(term.keys, [])
+
     def test_words_in_an_answer_are_not_dictation(self):
         b, term = self.brain(), self.terminal
         b.block, term.pane = "brain", 1
@@ -925,6 +931,38 @@ class EngineMicrophone(unittest.TestCase):
             c.frames(types.SimpleNamespace(read=lambda n: frames.pop() if frames else b""))
         self.assertIn("speech", events)
         self.assertTrue(c.hold)
+
+    def over_him(self, frames, alike, mine=lambda sound: False, sure=lambda: .9):
+        converse, np, events, orders = self.converse, self.converse.np, [], []
+        c = converse.Conversation("/nonexistent")
+        c.todo.append("A long answer.")
+        c.now = "A long answer."
+        c.order = lambda line: orders.append((frames - len(left), line))
+        left = [np.zeros(converse.FRAME, np.int16).tobytes()] * frames
+        owner = types.SimpleNamespace(is_speaking=mine, alike=alike)
+        with unittest.mock.patch.multiple(converse, emit=lambda event, **more: events.append(event),
+                                          Detector=lambda: lambda frame: sure(), Owner=lambda: owner):
+            c.frames(types.SimpleNamespace(read=lambda n: left.pop() if left else b""))
+        return c, [e for e in events if e != "level"], orders
+
+    def test_a_voice_over_him_pauses_at_once(self):
+        c, events, orders = self.over_him(12, .4)
+        self.assertEqual((orders, events), ([(converse_start := self.converse.START_BARGE, "pause")], []), "before any voice check")
+
+    def test_a_voice_unlike_the_owner_s_lets_him_go_on(self):
+        c, events, orders = self.over_him(80, .1)
+        self.assertEqual(([line for _, line in orders], events, c.hold), (["pause", "resume"], [], False))
+
+    def test_a_pause_for_someone_else_ends_without_a_word(self):
+        c, events, orders = self.over_him(12, .4)
+        with unittest.mock.patch.object(self.converse, "emit", lambda event, **more: events.append(event)):
+            c.settle("", "A long answer.", False)
+        self.assertEqual((events, c.hold, orders[-1][1]), ([], False, "resume"))
+
+    def test_one_weaker_frame_does_not_start_the_count_again(self):
+        turns, frame = self.converse.Turns(), self.converse.np.zeros(self.converse.FRAME)
+        found = [turns.feed(frame, sure, True) for sure in (.9, .9, .9, .55, .9, .9, .9, .9)]
+        self.assertEqual(found[-1], "start")
 
     def test_letting_go_of_the_key_sends_what_was_said(self):
         events, turns, _, c = self.run_frames(["held"] * 20 + ["released"] * 5)
