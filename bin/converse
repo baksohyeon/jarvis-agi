@@ -1,6 +1,6 @@
 #!/bin/sh
 "exec" "/bin/sh" "-c" 'exec "$HOME/.local/share/jarvis-tts/bin/python" "$0" "$@"' "$0" "$@"
-import hashlib, collections, difflib, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, warnings, wave, traceback
+import hashlib, collections, difflib, functools, json, os, queue, re, shutil, subprocess, sys, tempfile, threading, time, warnings, wave, traceback
 os.environ["HF_HUB_OFFLINE"] = "1"
 warnings.filterwarnings("ignore")
 import numpy as np
@@ -182,6 +182,8 @@ class Name:
         from mlx_whisper import audio, tokenizer
         from mlx_whisper.transcribe import ModelHolder
         mx.set_cache_limit(0)
+        # Captions and the final text use different models; mlx_whisper keeps one, and would load on every change.
+        ModelHolder.get_model = functools.lru_cache(maxsize=2)(ModelHolder.get_model)
         self.mx, self.audio, self.net = mx, audio, ModelHolder.get_model(NAME_MODEL, mx.float16)
         letters = tokenizer.get_tokenizer(True, num_languages=self.net.num_languages, language="ko", task="transcribe")
         self.start = list(letters.sot_sequence_including_notimestamps)
@@ -487,10 +489,11 @@ class Conversation:
         model = WHISPER if os.environ.get("JARVIS_WHISPER") != "turbo" and os.path.isfile(os.path.join(WHISPER, "weights.npz")) else NAME_MODEL
         print("whisper", model, file=sys.stderr, flush=True)
         def transcribe(sound, **more):
-            return mlx_whisper.transcribe(sound, path_or_hf_repo=model, condition_on_previous_text=False, temperature=0, **more)
+            return mlx_whisper.transcribe(sound, **dict({"path_or_hf_repo": model, "condition_on_previous_text": False, "temperature": 0}, **more))
         owner, mine, called = Owner(), True, Name()
         called(np.zeros(16000, np.float32))
         transcribe(np.zeros(16000, np.float32))
+        transcribe(np.zeros(16000, np.float32), path_or_hf_repo=NAME_MODEL)
         emit("ready")
         draft, named = "", ()
         while True:
@@ -547,7 +550,7 @@ class Conversation:
 
     def caption(self, transcribe, sound):
         try:
-            result = transcribe(sound, language="ko")
+            result = transcribe(sound, language="ko", path_or_hf_repo=NAME_MODEL)    # turbo: 2 to 4 times as fast
         except Exception:    # the final pass over the same sound tells of a failure
             return
         text = "".join(s["text"] for s in result["segments"] if s["avg_logprob"] > UNSURE and s["no_speech_prob"] < .6).strip()

@@ -877,13 +877,15 @@ class EngineMicrophone(unittest.TestCase):
             return queued.pop()
         c.sounds = types.SimpleNamespace(get=get, queue=collections.deque())
         heard = {"segments": [{"text": " 내가 말하는 게", "avg_logprob": -.2, "no_speech_prob": 0}]}
-        whisper = types.SimpleNamespace(transcribe=lambda sound, **more: heard)
+        asked = []
+        whisper = types.SimpleNamespace(transcribe=lambda sound, **more: asked.append(more["path_or_hf_repo"]) or heard)
         stranger = types.SimpleNamespace(is_speaking=lambda sound: False)
         with unittest.mock.patch.dict(sys.modules, mlx_whisper=whisper), unittest.mock.patch.multiple(
                 converse, Owner=lambda: stranger, Name=lambda: lambda sound: 0,
                 emit=lambda event, **more: events.append((event, more))), self.assertRaises(Stop):
             c.listener()
         self.assertIn(("words", {"text": "내가 말하는 게"}), events)
+        self.assertEqual(asked[-1], converse.NAME_MODEL, "captions use the fast model")
 
     def test_a_quiet_frame_does_not_lose_a_caption(self):
         converse, np = self.converse, self.converse.np
