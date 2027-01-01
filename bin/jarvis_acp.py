@@ -439,6 +439,9 @@ class Mind:
         spoken, found, _ = self.part.partition("KO:")
         return self.clean(spoken.strip()) if found and self.wanted() else ""
 
+    def early_korean(self):
+        return ""    # its subtitle arrives with the whole reply
+
     def working(self):
         return self.asks.unfinished_tasks > 0
 

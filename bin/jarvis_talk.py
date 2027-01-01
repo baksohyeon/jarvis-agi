@@ -130,6 +130,15 @@ def early_part(screen):
     return " ".join(found[1].split()) if found and "⏺" not in found[1] else ""
 
 
+def early_korean(screen):
+    """The KO: line of the reply still being written, once it has as many sentences as the English before it."""
+    english = early_part(screen)
+    found = english and re.search(r"(?ms)^\s*KO:[ \t]*(.+?)(?=^\s*$|^\s*---|^\s*[─✻]|\Z)", screen[screen.rfind("\n⏺ "):])
+    korean = " ".join(found[1].split()) if found else ""
+    count = lambda text: len(re.findall(r"[.!?](?=\s|$)", text))
+    return korean if korean.endswith((".", "!", "?")) and count(korean) >= count(spoken_part(english)) else ""
+
+
 def recording(screen):
     prompt = screen[max(screen.rfind("\n❯"), 0):]
     return bool(re.search(r"\A\n?❯.*[▁▂▃▄▅▆▇█]|● ?REC\b|tap (again )?to (stop|send)", prompt))
@@ -329,6 +338,9 @@ class Brain:
 
     def early(self):
         return early_part(self.screen())
+
+    def early_korean(self):
+        return early_korean(self.screen())
 
     def question(self):
         return None if self.spare.busy else jarvis_approve.dialog(self.screen())
@@ -1117,7 +1129,22 @@ class Talk:
             self.asked = question
             self.draw()
 
+    def subtitle_early(self, mine):
+        """A card under the reply takes long to write; the subtitle does not wait for it."""
+        first = re.split(r"(?<=[.!?])\s+", self.said_early)[0]
+        if first in self.korean:
+            return
+        seen = self.answers
+        korean = self.brain.early_korean()
+        with self.turn:
+            if korean and mine == self.watches and seen == self.answers and self.said_early:
+                self.subtitle(self.said_early, korean)
+                if self.saying != first:
+                    self.caption(self.said_early)
+
     def speak_early(self, mine):
+        if self.said_early and not self.brain.beating:
+            self.subtitle_early(mine)
         if self.mode != "thinking" or self.said_early or self.muted or self.brain.beating:
             return
         seen = self.answers

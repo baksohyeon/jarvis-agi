@@ -2103,6 +2103,21 @@ class EchoAndCaptions(Case):
         t.event({"event": "words", "text": "늦게 온 말"})
         self.assertEqual(captions(), ["내일 일정", "내일 일정 알려"])
 
+    def test_the_subtitle_does_not_wait_for_the_card(self):
+        screen = ("❯ 차 알려 줘\n\n⏺ Tea wears many coats, boss.\n\n  KO: 차는 여러 옷을 입습니다,\n  보스.\n\n  ---\n\n"
+                  "  1. 녹차\n✻ Working… (esc to interrupt)\n" + "─" * 40 + "\n❯ \n" + "─" * 40)
+        t, did = self.listening("thinking")
+        t.engine, t.pending = Engine(), True
+        t.brain.screen, t.brain.early = lambda: screen, lambda: talk.early_part(screen)
+        t.speak_early(t.watches)
+        t.speak_early(t.watches)
+        self.assertIn({"who": "jarvis", "text": "Tea wears many coats, boss.", "ko": "차는 여러 옷을 입습니다, 보스."}, self.shown)
+
+    def test_half_a_subtitle_is_not_shown(self):
+        screen = "❯ q\n\n⏺ One. Two.\n\n  KO: 하나입니다. 둘\n" + "─" * 40 + "\n❯ \n" + "─" * 40
+        self.assertEqual(talk.early_korean(screen), "")
+        self.assertEqual(talk.early_korean(screen.replace("둘", "둘입니다.")), "하나입니다. 둘입니다.")
+
     def test_a_reply_is_captioned_before_its_voice_is_ready(self):
         t, did = self.listening("speaking")
         t.engine = Engine()
