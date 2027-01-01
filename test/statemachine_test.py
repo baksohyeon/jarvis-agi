@@ -3,7 +3,7 @@
 
   test/statemachine_test.py [-v] [TEST...]      JARVIS_BIN=DIR tests another copy of bin/
 """
-import atexit, contextlib, http.client, json, importlib.machinery, importlib.util, io, itertools, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
+import atexit, collections, contextlib, http.client, json, importlib.machinery, importlib.util, io, itertools, os, queue, re, subprocess, sys, tempfile, threading, time, types, unittest, unittest.mock, shutil
 sys.dont_write_bytecode = True
 BIN = os.environ.get("JARVIS_BIN") or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin")
 sys.path.insert(0, BIN)
@@ -282,6 +282,19 @@ class Others(Case):
         self.assertFalse(t.sure)
         t.event({"event": "mine"})
         self.assertTrue(t.sure)
+
+
+    def test_the_engine_s_words_are_shown_over_a_stale_dictation(self):
+        t, did = self.awake()
+        shown = []
+        t.light.show = lambda **what: shown.append(what.get("text"))
+        t.event({"event": "speech", "over": False})
+        t.brain.hearing = lambda: "stale"    # dictation stopped by itself, or has not been vouched for
+        t.event({"event": "words", "text": "내가 말하는 게"})
+        t.order = lambda **what: setattr(t, "mode", "listening") or True
+        t.sure = True
+        talk.Talk.captions(t)
+        self.assertEqual([s for s in shown if s], ["내가 말하는 게"])
 
 
 class Decided(Case):
@@ -838,6 +851,55 @@ class EngineMicrophone(unittest.TestCase):
         while not c.sounds.empty():
             turns.append(c.sounds.get())
         return [e for e in events if e != "level"], turns, swap, c
+
+    def test_words_so_far_are_captioned_before_the_voice_is_known(self):
+        converse, np, events = self.converse, self.converse.np, []
+
+        class Stop(Exception):
+            pass
+        c = converse.Conversation("/nonexistent")
+        c.resting = False
+        queued = [(np.zeros(16000, np.float32), "", False, (), {}, None)]
+
+        def get():
+            if not queued:
+                raise Stop
+            return queued.pop()
+        c.sounds = types.SimpleNamespace(get=get, queue=collections.deque())
+        heard = {"segments": [{"text": " 내가 말하는 게", "avg_logprob": -.2, "no_speech_prob": 0}]}
+        whisper = types.SimpleNamespace(transcribe=lambda sound, **more: heard)
+        stranger = types.SimpleNamespace(is_speaking=lambda sound: False)
+        with unittest.mock.patch.dict(sys.modules, mlx_whisper=whisper), unittest.mock.patch.multiple(
+                converse, Owner=lambda: stranger, Name=lambda: lambda sound: 0,
+                emit=lambda event, **more: events.append((event, more))), self.assertRaises(Stop):
+            c.listener()
+        self.assertIn(("words", {"text": "내가 말하는 게"}), events)
+
+    def test_a_quiet_frame_does_not_lose_a_caption(self):
+        converse, np = self.converse, self.converse.np
+        c = converse.Conversation("/nonexistent")
+        c.hold, c.resting = True, False
+        turns = converse.Turns()
+        turns.kept, sent = [], 0
+        for n in range(1, 101):
+            turns.kept.append(np.zeros(converse.FRAME, np.float32))
+            if n % converse.PARTIAL_FRAMES:    # every 25th frame is a quiet one, where no caption is asked for
+                c.partial(turns, "")
+            while not c.sounds.empty():
+                c.sounds.get()
+                sent += 1
+        self.assertEqual(sent, 3)
+
+    def test_a_voice_turn_says_when_the_owner_stopped(self):
+        converse, np = self.converse, self.converse.np
+        c = converse.Conversation("/nonexistent")
+        c.order = lambda line: None
+        sure = [.9] * 20 + [0] * 60
+        frames = [np.zeros(converse.FRAME, np.int16).tobytes()] * len(sure)
+        with unittest.mock.patch.multiple(converse, emit=lambda event, **more: None, Detector=lambda: lambda frame: sure.pop(0),
+                                          Owner=lambda: types.SimpleNamespace(is_speaking=lambda sound: True)):
+            c.frames(types.SimpleNamespace(read=lambda n: frames.pop() if frames else b""))
+        self.assertAlmostEqual(time.time() - c.ended_at, converse.LONG_FRAMES * converse.FRAME / 16000, delta=.2)
 
     def test_letting_go_of_the_key_sends_what_was_said(self):
         events, turns, _, c = self.run_frames(["held"] * 20 + ["released"] * 5)
@@ -2036,10 +2098,10 @@ class EchoAndCaptions(Case):
         self.assertEqual(self.shown[-1], {"who": "you", "text": "내일 일정"})
         captions = lambda: [s["text"] for s in self.shown if "text" in s]
         t.brain.hearing = lambda: "내일 일정 알려"
-        t.event({"event": "words", "text": "내일"})
+        t.event({"event": "words", "text": "내일 일정 알려"})
         t.mode, t.brain.hearing = "thinking", lambda: ""
         t.event({"event": "words", "text": "늦게 온 말"})
-        self.assertEqual(captions(), ["내일 일정"])
+        self.assertEqual(captions(), ["내일 일정", "내일 일정 알려"])
 
     def test_a_reply_is_captioned_before_its_voice_is_ready(self):
         t, did = self.listening("speaking")

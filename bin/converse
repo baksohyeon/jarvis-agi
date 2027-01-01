@@ -359,7 +359,7 @@ class Conversation:
         self.device_off, self.lost = False, 0
         self.soft = os.path.join(folder, "cue.wav")
         self.guess = (0, "")
-        self.ended_at = 0
+        self.ended_at, self.captioned = 0, 0
 
     def order(self, line):
         try:
@@ -502,7 +502,8 @@ class Conversation:
                 named = ()
                 continue
             if number is None:    # words so far, for the caption only; it decides nothing
-                if not self.sounds.queue and not self.resting and owner.is_speaking(sound):
+                # No voice check: on a sentence's first seconds it often takes the owner for another.
+                if not self.sounds.queue and not self.resting:
                     self.caption(transcribe, sound)
                 continue
             resting, whole = self.resting, sound
@@ -554,7 +555,10 @@ class Conversation:
             emit("words", text=text)
 
     def partial(self, turns, speaking):
-        if self.hold and not self.resting and turns.kept and len(turns.kept) % PARTIAL_FRAMES == 0 and self.sounds.empty():
+        if not turns.kept or len(turns.kept) < self.captioned:    # a new sentence
+            self.captioned = 0
+        if self.hold and not self.resting and turns.kept and len(turns.kept) - self.captioned >= PARTIAL_FRAMES and self.sounds.empty():
+            self.captioned = len(turns.kept)
             self.sounds.put((turns.so_far(), speaking, False, (), {}, None))
 
     def settle(self, text, speaking, mine, named=False):
@@ -716,6 +720,7 @@ class Conversation:
             elif result is not None:
                 same = drafted and turns.resumed == 0
                 ended = time.time(), turns.limit * FRAME / 16000, guess[-12:]
+                self.ended_at = time.time() - turns.silent * FRAME / 16000
                 self.sounds.put((None if same else result, speaking, True, turns.pieces, turns.no, drafts))
 
     def commands(self):

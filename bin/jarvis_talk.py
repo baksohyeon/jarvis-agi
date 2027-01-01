@@ -661,7 +661,7 @@ class Talk:
         self.resting = None
         self.voicing = False    # his own voice is on the speaker; dictation has no echo canceller
         self.knows_owner = self.company = self.sure = self.called_out = False
-        self.before_speech = 0
+        self.before_speech, self.captioned = 0, False
         self.turn, self.spoke, self.filler, self.filler_at = threading.RLock(), False, "", 0
         self.hinted_at, self.hints = 0, 0
         self.quiet_until = 0
@@ -1376,7 +1376,8 @@ class Talk:
         elif kind in ("quiet", "heard"):
             self.voicing = False
         if kind == "words":
-            if self.mode == "hearing" and not self.mic_muted and not self.brain.hearing():
+            if self.mode == "hearing" and not self.mic_muted:
+                self.captioned = True
                 self.light.show(who="you", text=e["text"])
             return
         if kind == "deaf" and self.mode:
@@ -1406,7 +1407,7 @@ class Talk:
         if self.mode == "standby":
             self.called_out, self.company = kind == "speaking", False
         if kind == "speech":
-            self.before_speech, self.sure = self.heard_at, bool(e.get("over"))
+            self.before_speech, self.sure, self.captioned = self.heard_at, bool(e.get("over")), False
         self.heard_at = time.time() if kind != "stranger" else self.before_speech
         if kind == "ready":
             self.go("standby")
@@ -1446,7 +1447,8 @@ class Talk:
         while self.mode == "hearing":
             text = self.brain.hearing() if self.sure else ""
             if text and text != shown and self.mode == "hearing":
-                self.light.show(who="you", text=text)
+                if not self.captioned:    # the engine's words, once they come, are the caption
+                    self.light.show(who="you", text=text)
                 shown = text
                 self.order(words=text)
             time.sleep(.15)
