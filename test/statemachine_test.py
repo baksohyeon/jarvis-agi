@@ -1992,5 +1992,90 @@ class Helpers(Case):
         self.assertEqual(b.helpers(), {}, "they die with the brain")
 
 
+class EchoAndCaptions(Case):
+    REC = "❯ Let me see, boss.▄\n────\n  ● REC · tap to send\n"
+
+    def listening(self, mode="listening"):
+        t, did = self.talk(), []
+        t.behind = lambda work: work()
+        t.captions = t.watch = lambda: None
+        t.brain.drop, t.brain.dictate = lambda: did.append("drop"), lambda: did.append("dictate")
+        t.brain.hearing = lambda: ""
+        t.mode, t.heard_at = mode, time.time()
+        return t, did
+
+    def test_dictation_does_not_record_while_he_speaks(self):
+        for start in ("speaking", "saying"):
+            t, did = self.listening("thinking")
+            t.event({"event": start, "text": "Let me see, boss."})
+            t.dictate()
+            self.assertEqual(did, ["drop"], "dictation has no echo canceller")
+            t.event({"event": "quiet"})
+            self.assertEqual(did, ["drop", "dictate"])
+
+    def test_cutting_him_off_lets_dictation_start_again(self):
+        t, did = self.listening("speaking")
+        t.event({"event": "speaking", "text": "A long answer."})
+        t.event({"event": "speech", "over": True})
+        t.order(hush=True)
+        t.dictate()
+        self.assertEqual(did[-1], "dictate")
+
+    def test_a_recording_too_new_to_show_is_still_cancelled(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane, b.recording, term.screen = "brain", 1, True, "❯ \n"
+        now = [0.0]
+        talk.time = types.SimpleNamespace(time=lambda: now[0], strftime=time.strftime,
+                                          sleep=lambda s: (now.__setitem__(0, now[0] + s), setattr(term, "screen", self.REC)))
+        b.drop()
+        self.assertEqual([k for _, k in term.keys], ["Escape"])
+
+    def test_words_are_captioned_while_the_owner_still_speaks(self):
+        t, did = self.listening("hearing")
+        t.event({"event": "words", "text": "내일 일정"})
+        self.assertEqual(self.shown[-1], {"who": "you", "text": "내일 일정"})
+        captions = lambda: [s["text"] for s in self.shown if "text" in s]
+        t.brain.hearing = lambda: "내일 일정 알려"
+        t.event({"event": "words", "text": "내일"})
+        t.mode, t.brain.hearing = "thinking", lambda: ""
+        t.event({"event": "words", "text": "늦게 온 말"})
+        self.assertEqual(captions(), ["내일 일정"])
+
+    def test_a_reply_is_captioned_before_its_voice_is_ready(self):
+        t, did = self.listening("speaking")
+        t.engine = Engine()
+        t.pending = False
+        t.reply("Done, boss. The rest follows.\nKO: 됐습니다, 보스. 나머지는 곧.")
+        self.assertIn({"who": "jarvis", "text": "Done, boss.", "ko": "됐습니다, 보스."}, self.shown)
+
+    def test_a_long_dictation_is_read_over_all_its_lines(self):
+        b, term = self.brain(), self.terminal
+        b.block, term.pane, b.recording = "brain", 1, True
+        term.screen = "⏺ Hi\n❯ 첫째 줄\n  둘째 줄▄\n────\n  ● REC · tap to send\n"
+        self.assertEqual(b.hearing(), "첫째 줄 둘째 줄")
+
+
+class PartialWords(unittest.TestCase):
+    def test_a_long_sentence_is_sent_for_a_caption_as_it_goes(self):
+        converse = load("converse")
+        np = converse.np
+        c = converse.Conversation("/nonexistent")
+        turns = types.SimpleNamespace(kept=[np.zeros(converse.FRAME, np.float32)] * converse.PARTIAL_FRAMES, so_far=lambda: "sound")
+        c.partial(turns, "")
+        self.assertTrue(c.sounds.empty(), "not before it counts as speech")
+        c.hold, c.resting = True, False
+        c.partial(turns, "")
+        c.partial(turns, "")
+        self.assertEqual((c.sounds.qsize(), c.sounds.get()[-1]), (1, None))
+        told, emit = [], converse.emit
+        converse.emit = lambda event, **more: told.append((event, more))
+        try:
+            heard = [{"text": " 내일 일정", "avg_logprob": -.1, "no_speech_prob": .1}]
+            c.caption(lambda sound, **more: {"segments": heard}, "sound")
+        finally:
+            converse.emit = emit
+        self.assertEqual(told, [("words", {"text": "내일 일정"})])
+
+
 if __name__ == "__main__":
     unittest.main()

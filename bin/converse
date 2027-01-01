@@ -19,6 +19,7 @@ START, START_BARGE = 4, 7
 SURE, SURE_BARGE = .5, .7
 DRAFT_FRAMES, END_FRAMES = 9, 20
 MUTED_FRAMES = 150
+PARTIAL_FRAMES = 25    # words heard so far are captioned this often (0.8 s) while the sentence goes on
 TAP_FRAMES, RETRY_SECONDS = 9, 30
 QUICK_FRAMES, LONG_FRAMES = 12, 44
 UNFINISHED = re.compile(r"(을|를|는데|은데|인데|하고|이랑|에서|에게|한테|부터|까지|처럼|보다|으로|면서|지만|니까|때문에|라던가|라든가|려고|거나|다가|는|은|의|랑|고|서|면|음|어+|그|저|좀|너무|그냥|이제|근데|그런|그래서|그러면|내가|네가|너가|아니라|and|but|the|a|to|of|for|with|so|um|uh)[,.…\s]*$", re.I)
@@ -500,6 +501,10 @@ class Conversation:
                 self.settle(draft, speaking, mine, resting and likeness > NAMED)
                 named = ()
                 continue
+            if number is None:    # words so far, for the caption only; it decides nothing
+                if not self.sounds.queue and not self.resting and owner.is_speaking(sound):
+                    self.caption(transcribe, sound)
+                continue
             resting, whole = self.resting, sound
             likeness, at = find_call(called, sound, named + pieces, no) if resting else (0, 0)
             named = () if final else (at,) if at else named
@@ -532,10 +537,25 @@ class Conversation:
             self.guess = (number, draft)
             if resting:
                 draft = "\u0001" + draft if draft else "자비스"
+            elif draft and not final:
+                emit("words", text=draft)
             if final:
                 if not resting:
                     keep(whole, draft, time.time())
                 self.settle(draft, speaking, mine, resting and likeness > NAMED)
+
+    def caption(self, transcribe, sound):
+        try:
+            result = transcribe(sound, language="ko")
+        except Exception:    # the final pass over the same sound tells of a failure
+            return
+        text = "".join(s["text"] for s in result["segments"] if s["avg_logprob"] > UNSURE and s["no_speech_prob"] < .6).strip()
+        if text.strip(" .") and text.strip(" .") not in INVENTED:
+            emit("words", text=text)
+
+    def partial(self, turns, speaking):
+        if self.hold and not self.resting and turns.kept and len(turns.kept) % PARTIAL_FRAMES == 0 and self.sounds.empty():
+            self.sounds.put((turns.so_far(), speaking, False, (), {}, None))
 
     def settle(self, text, speaking, mine, named=False):
         paused = self.hold
@@ -659,6 +679,7 @@ class Conversation:
                     self.pause()
                     emit("speech", over=bool(speaking))
                 turns.kept.append(frame)
+                self.partial(turns, speaking)
                 if len(turns.kept) >= MAX_FRAMES:
                     self.mic = "released"
                     finish()
@@ -676,6 +697,8 @@ class Conversation:
             guess = self.words or (self.guess[1] if drafted and self.guess[0] == drafts else "")
             turns.limit = LONG_FRAMES if drafted and not self.words and self.guess[0] != drafts else patience(guess)
             result = turns.feed(frame, sure(frame), bool(self.now), self.resting)
+            if result is None and not turns.silent:
+                self.partial(turns, speaking)
             if isinstance(result, str) and result == "draft":
                 drafted, drafts = True, drafts + 1
                 self.sounds.put((turns.so_far(), speaking, False, turns.pieces, turns.no, drafts))

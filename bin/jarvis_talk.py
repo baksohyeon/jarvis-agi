@@ -402,12 +402,23 @@ class Brain:
             self.recording = True
 
     def hearing(self):
-        return self.prompt() if self.recording else ""
+        """The words dictated so far, over as many lines of the input box as they fill."""
+        shown = self.prompt() if self.recording else ""
+        if not shown:
+            return ""
+        screen = self.screen()
+        first, *rest = screen[max(screen.rfind("\n❯"), 0):].lstrip("\n")[1:].split("\n")
+        for line in rest:
+            if not line.startswith("  ") or line.lstrip().startswith("─"):
+                break
+            first += " " + line.strip()
+        return " ".join(first.split()).strip("▁▂▃▄▅▆▇█ ") or shown
 
     def drop(self):
         with self.hands:
-            self.recording = False
-            if self.alive() and self.dictating():
+            started, self.recording = self.recording, False
+            # The sign of a recording just started takes a moment to show; without the wait it would record on.
+            if self.alive() and (self.dictating() or started and self.until(self.dictating, .5)):
                 tmux("send-keys", "-t", self.block, "Escape", check=False)
 
     def forget(self):
@@ -648,6 +659,7 @@ class Talk:
         self.korean, self.on_menu, self.on_answer = dict(KOREAN), lambda what: None, lambda yes, card: None
         self.state, self.mic, self.guard, self.publishing = jarvis_state.Off(), jarvis_state.Voice(), threading.RLock(), threading.RLock()
         self.resting = None
+        self.voicing = False    # his own voice is on the speaker; dictation has no echo canceller
         self.knows_owner = self.company = self.sure = self.called_out = False
         self.before_speech = 0
         self.turn, self.spoke, self.filler, self.filler_at = threading.RLock(), False, "", 0
@@ -1005,6 +1017,7 @@ class Talk:
             if run != self.run or self.engine:
                 return False
             self.heard_at, self.resting, self.knows_owner = time.time(), None, enrolled()
+            self.voicing = False
             self.started_at, self.engine_at, self.flowing = self.heard_at, self.heard_at, False
             engine = subprocess.Popen([CONVERSE], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1,
                                       env=dict(os.environ, JARVIS_MICROPHONE=self.microphone()))
@@ -1113,6 +1126,7 @@ class Talk:
             if (early and mine == self.watches and seen == self.answers and not self.said_early
                     and squash(early) not in self.recent and self.say(early)):
                 self.said_early, self.spoke = early, True
+                self.caption(early)
                 self.answering(early)
                 self.remember(early)
 
@@ -1177,11 +1191,14 @@ class Talk:
         self.go("rest")
 
     def order(self, **what):
+        if what.get("hush"):
+            self.voicing = False
         engine = self.engine
         if not engine:
             return False
         try:
             with self.lock:
+                self.voicing = self.voicing or "say" in what
                 engine.stdin.write(json.dumps(what) + "\n")
                 engine.stdin.flush()
             return True
@@ -1197,6 +1214,12 @@ class Talk:
                 f.write(json.dumps(found) + "\n")
         except OSError as e:
             self.note("응답 시간을 적지 못했습니다: %s" % e)
+
+    def caption(self, said):
+        """The reply's first sentence, on screen before the voice has made it. Never over the user's words."""
+        first = re.split(r"(?<=[.!?])\s+|\n+", re.sub(r"[*_`#]+", "", said).strip())[0]
+        if first and self.mode != "hearing":
+            self.light.show(who="jarvis", text=first, ko=self.korean.get(first) or KOREAN.get(first, ""))
 
     def answering(self, said):
         if said and "sent" in self.lap and "answer" not in self.lap:
@@ -1252,6 +1275,8 @@ class Talk:
                 self.spoke = True
                 if self.mode == "thinking" and not self.pending:
                     self.light.show(who="jarvis", text=said, ko=ko)
+                else:
+                    self.caption(said)
             elif self.mode:
                 self.note("음성으로 말하지 못했습니다")
                 self.alarm("음성으로 말하지 못했습니다: " + said)
@@ -1345,6 +1370,15 @@ class Talk:
         if kind == "level":
             self.light.show(level=e["v"])
             return
+        if kind in ("speaking", "saying"):    # or dictation types his own words as the user's
+            self.voicing = True
+            self.behind(self.brain.drop)
+        elif kind in ("quiet", "heard"):
+            self.voicing = False
+        if kind == "words":
+            if self.mode == "hearing" and not self.mic_muted and not self.brain.hearing():
+                self.light.show(who="you", text=e["text"])
+            return
         if kind == "deaf" and self.mode:
             self.go("deaf", e["on"])
             if self.deaf:
@@ -1389,6 +1423,8 @@ class Talk:
             self.go("attend")
             if kind == "stranger":
                 self.leave_out()
+            elif kind == "quiet" and self.mode in ("listening", "thinking"):
+                self.behind(self.dictate)
         elif kind == "error":
             self.fail(e["text"])
         elif kind == "heard":
@@ -1402,7 +1438,7 @@ class Talk:
 
     def dictate(self):
         with self.brain.hands:
-            if not self.company and self.microphone() == "open":
+            if not self.voicing and not self.company and self.microphone() == "open":
                 self.brain.dictate()
 
     def captions(self):
