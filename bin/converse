@@ -625,7 +625,7 @@ class Conversation:
             if len(raw) < FRAME * 2:
                 return
             frame = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
-            seen, silent = seen + 1, 0 if np.abs(frame).max() > 1e-4 else silent + 1
+            seen, silent = seen + 1, 0 if np.abs(frame).max() > 1e-4 else silent + (not self.now)
             mic = self.mic
             if (mic == "closed") != self.device_off and not self.lost or self.lost and time.time() - self.lost > RETRY_SECONDS:
                 with self.changed:    # open or close the device, but never in the middle of a sentence

@@ -95,7 +95,7 @@ let voice = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
 speaker.attach(player)
 speaker.connect(player, to: speaker.mainMixerNode, format: voice)
 if cancelEcho {
-    let rate: Float64 = get(output, kAudioDevicePropertyNominalSampleRate, 0) ?? 48000
+    let rate = mic.outputFormat(forBus: 0).sampleRate
     speaker.connect(speaker.mainMixerNode, to: speaker.outputNode, format: AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)!)
 }
 

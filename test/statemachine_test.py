@@ -676,6 +676,23 @@ class SoundEngine(unittest.TestCase):
                 setattr(converse, name, value)
         self.assertEqual((told, tried), ([("deaf", True), ("deaf", False)], [None]))
 
+    def test_silence_sent_while_he_speaks_is_not_a_muted_microphone(self):
+        converse, np = self.converse, self.converse.np
+        told, saved = [], {k: getattr(converse, k) for k in ("Detector", "Owner", "emit")}
+        quiet, noise = [np.full(converse.FRAME, v, np.int16).tobytes() for v in (0, 40)]
+        for now, want in (("A long answer.", []), ("", [True, False])):
+            told.clear()
+            c = converse.Conversation("/nonexistent")
+            c.now, sound = now, iter([noise] * 5 + [quiet] * 400 + [noise] * 5)
+            converse.emit = lambda event, **more: told.append(more["on"]) if event == "deaf" else None
+            converse.Detector, converse.Owner = lambda: lambda frame: 0, lambda: None
+            try:
+                c.frames(types.SimpleNamespace(read=lambda n: next(sound, b"")))
+            finally:
+                for name, value in saved.items():
+                    setattr(converse, name, value)
+            self.assertEqual(told, want)
+
     def test_whisper_words_also_decide_when_a_sentence_is_over(self):
         self.assertEqual(self.turns(["모델 터보 말고 그냥", "원래대로 돌리자"], 1.0), 1)
         self.assertEqual(self.turns(["오늘 일정 알려줘"], 1.0), 2)
