@@ -419,6 +419,7 @@ func answer(_ word: String) {
 }
 
 enum Look {
+    static let rim = 4.0, frost = 0.76, shade = 0.16
     static let speech = 19.0, large = 17.0, choice = 16.0, chat = 14.5, body = 14.0, small = 13.0, tiny = 12.0, date = 11.5, name = 11.0, icon = 18.0
     static let cardCorner = 24.0, speechCorner = 26.0, keyCorner = 20.0, bubbleCorner = 15.0, fieldCorner = 21.0, statusCorner = 27.0
     static let keyWide = 68.0, keyTall = 54.0, statusWide = 86.0, choiceTall = 46.0, panelWide = 460.0, speechWide = 560.0, inset = 22.0
@@ -607,7 +608,6 @@ struct Mist: NSViewRepresentable {
 struct Pane: ViewModifier {
     let radius: Double
     var reading = false
-    var misty = true
     @ObservedObject var s = state
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -615,7 +615,12 @@ struct Pane: ViewModifier {
         let written = content.foregroundStyle(ink).shadow(color: (s.bright ? Color.white : .black).opacity(0.55), radius: 1.5)
         let mist = Mist(bright: s.bright).opacity(0.8).mask(shape.inset(by: 16).fill(.black).blur(radius: 12))
         if #available(macOS 26.0, *) {
-            written.background { if misty { mist } }.glassEffect(reading ? .regular : .clear, in: shape).overlay(edge)
+            if reading {
+                let core = shape.inset(by: Look.rim)
+                written.background(core.fill((s.bright ? Color.white : .black).opacity(Look.shade))).background(Mist(bright: s.bright).opacity(Look.frost).clipShape(core)).glassEffect(.clear, in: shape)
+            } else {
+                written.background(mist).glassEffect(.clear, in: shape).overlay(edge)
+            }
         } else {
             written.background(.ultraThinMaterial).clipShape(shape).overlay(edge)
         }
@@ -763,7 +768,7 @@ struct Words: View {
                 }
                 .lineSpacing(5).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 26).padding(.vertical, 16).frame(maxWidth: Look.speechWide)
-                .modifier(Pane(radius: Look.speechCorner, misty: false))
+                .modifier(Pane(radius: Look.speechCorner, reading: true))
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.saidFull = $0 }
             }
             .scrollIndicators(s.saidFull > tall ? .visible : .hidden)
