@@ -38,7 +38,11 @@ func planetFolders(_ root: String) -> ([PlanetFolder], Int, Double) {
         files += 1
         total += size
     }
-    return (sums.map { PlanetFolder(name: $0.key, bytes: $0.value) }.sorted { $0.bytes == $1.bytes ? $0.name < $1.name : $0.bytes > $1.bytes }.prefix(8).map { $0 }, files, total)
+    let folders: [PlanetFolder] = sums.map { PlanetFolder(name: $0.key, bytes: $0.value) }
+    let sorted: [PlanetFolder] = folders.sorted { (a: PlanetFolder, b: PlanetFolder) -> Bool in
+        a.bytes == b.bytes ? a.name < b.name : a.bytes > b.bytes
+    }
+    return (Array(sorted.prefix(8)), files, total)
 }
 
 final class PlanetReport: NSObject, XMLParserDelegate {
