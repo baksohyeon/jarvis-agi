@@ -7,7 +7,7 @@ Read this before changing `bin/hologram.swift`. To change a rule here, get the o
 - The glass is clear Liquid Glass that shows and bends what is behind it. It must feel like glass and refracted light.
 - The glass behaves like real glass. It does not read the screen, and it never switches between a light look and a dark look. A part that sits half over white and half over black differs exactly where the backdrop differs. (2026-12-30: a backdrop sensor and a frosted redesign were built and thrown away. The light look over bright pages was put back once that afternoon and the owner had it removed within minutes. Do not bring it back.)
 - Text is white in dark mode. The look follows the Mac's light or dark appearance and nothing else.
-- Buttons and the input box share one recipe: clear glass over a 24% fill (`Look.veil`), dark, or white when macOS is in light appearance. The caption and cards use regular glass with a soft mist (`Pane(reading: true)`); the owner prefers them that way.
+- Buttons and the input box share one recipe: clear glass over a 24% fill (`Look.veil`), dark, or white when macOS is in light appearance. The caption is clear glass with nothing behind it (`Pane(misty: false)`): on 2027-01-01 the owner rejected the mist there because it looked like a black plate. Cards use regular glass with a soft mist (`Pane(reading: true)`).
 - The caption shows the spoken English line emphasised (19 pt, accent colour) and the Korean line under it as a subtitle (17 pt).
 - No opaque black or grey backing. Parts never overlap. Bar and button text is not small.
 - The input button opens the input box; a second press closes it and keeps the draft.

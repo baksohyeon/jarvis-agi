@@ -607,6 +607,7 @@ struct Mist: NSViewRepresentable {
 struct Pane: ViewModifier {
     let radius: Double
     var reading = false
+    var misty = true
     @ObservedObject var s = state
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -614,7 +615,7 @@ struct Pane: ViewModifier {
         let written = content.foregroundStyle(ink).shadow(color: (s.bright ? Color.white : .black).opacity(0.55), radius: 1.5)
         let mist = Mist(bright: s.bright).opacity(0.8).mask(shape.inset(by: 16).fill(.black).blur(radius: 12))
         if #available(macOS 26.0, *) {
-            written.background(mist).glassEffect(reading ? .regular : .clear, in: shape).overlay(edge)
+            written.background { if misty { mist } }.glassEffect(reading ? .regular : .clear, in: shape).overlay(edge)
         } else {
             written.background(.ultraThinMaterial).clipShape(shape).overlay(edge)
         }
@@ -762,7 +763,7 @@ struct Words: View {
                 }
                 .lineSpacing(5).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 26).padding(.vertical, 16).frame(maxWidth: Look.speechWide)
-                .modifier(Pane(radius: Look.speechCorner, reading: true))
+                .modifier(Pane(radius: Look.speechCorner, misty: false))
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.saidFull = $0 }
             }
             .scrollIndicators(s.saidFull > tall ? .visible : .hidden)
