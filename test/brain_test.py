@@ -111,14 +111,23 @@ class Choosing(unittest.TestCase):
 
     def test_going_back_keeps_the_sign_in(self):
         self.brain("nobody")
-        self.assertEqual(self.brain("--reset").returncode, 0)
+        self.assertEqual(self.brain("claude").returncode, 0)
         self.assertFalse(os.path.exists(self.data + "/brain.json"))
         self.assertTrue(os.path.exists(self.data + "/logins/nobody/auth.json"))
+
+    def test_the_direct_brain_needs_a_trusted_folder(self):
+        for name in ("tmux", "claude"):
+            os.symlink(self.bin + "/node", os.path.join(self.bin, name))
+        done = self.brain("--check")
+        self.assertEqual((done.returncode, "신뢰" in done.stdout), (1, True))
+        with open(self.home + "/.claude.json", "w") as f:
+            json.dump({"oauthAccount": {"a": 1}, "projects": {os.path.realpath(ROOT): {"hasTrustDialogAccepted": True}}}, f)
+        self.assertEqual(self.brain("--check").returncode, 0)
 
     def test_an_unknown_brain_lists_the_known_ones(self):
         done = self.brain("someone")
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn("nobody", done.stderr)
+        self.assertIn("claude, nobody", done.stderr)
 
     def test_the_check_tells_what_is_missing(self):
         self.brain("nobody")

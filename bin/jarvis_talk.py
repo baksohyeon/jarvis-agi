@@ -316,7 +316,9 @@ class Brain:
         self.block, self.recording = "brain", False
         threading.Thread(target=self.follow, args=(os.path.join(sessions(own), session + ".jsonl"), session), daemon=True).start()
         deadline = time.time() + 30
-        while "❯" not in self.screen():
+        while "❯" not in (shown := self.screen()) or "trust this folder" in shown.lower():
+            if "trust this folder" in shown.lower():
+                raise RuntimeError("두뇌가 이 폴더를 아직 신뢰하지 않습니다. 터미널에서 %s 폴더로 가서 두뇌를 한 번 실행하고 신뢰를 골라 주세요" % HOME)
             if time.time() > deadline:
                 raise RuntimeError("두뇌가 준비되지 않았습니다. 터미널에서 tmux -L jarvis attach 로 확인해 주세요")
             time.sleep(.3)

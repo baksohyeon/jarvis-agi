@@ -78,12 +78,15 @@ Small commands in `bin/` that work on their own. Run one without arguments, or a
 | `bin/safe-trash PATH` | Moves a folder to the Trash only when nobody is using it / 아무도 쓰지 않는 폴더만 휴지통으로 옮깁니다 | Orca, `trash` |
 | `bin/fleet` | One line for each running agent / 돌고 있는 에이전트를 한 줄씩 보여 줍니다 | Rex or Orca / Rex나 Orca |
 | `bin/verify COMMAND` | Runs a command in a new tab and tells pass, fail and timeout apart / 새 탭에서 실행하고 성공, 실패, 시간 초과를 구분합니다 | Rex, `jq` |
-| `bin/squad "TASK" "TASK"` | Opens two to six `claude` agents in one tab / 한 탭에 `claude` 에이전트 2-6개를 띄웁니다 | Rex, `claude` |
+| `bin/squad --agent NAME "TASK" "TASK"` | Opens two to six of the agents you name in one tab, each in its own worktree / 고른 에이전트 2-6개를 한 탭에, 저마다 다른 작업 폴더로 띄웁니다 | Rex |
 | `bin/briefing` | Reads today's calendar and Jira work aloud / 오늘 일정과 Jira 일을 읽어 줍니다 | `claude` with Notion and Atlassian connected / Notion과 Atlassian을 연결한 `claude` |
 | `bin/ipad-follow` | Shows the tab that waits for an answer on an iPad / 답을 기다리는 탭을 iPad에 띄웁니다 | Rex, `jq` |
 
 `init.lua` holds key bindings for Rex. It expects this folder at `~/.config/rex`.
 `init.lua`는 Rex 단축키 설정입니다. 이 폴더가 `~/.config/rex`에 있을 때 동작합니다.
+
+Write the command of your agent into `~/.config/rex/agent`; the key bindings open that one.
+쓰는 에이전트의 명령을 `~/.config/rex/agent`에 적으면 단축키가 그 에이전트를 엽니다.
 
 ## Looks / 시안
 

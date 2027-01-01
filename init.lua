@@ -19,6 +19,17 @@ local function protectedRoot(path)
   return found
 end
 
+local AGENT_FILE = os.getenv("HOME") .. "/.config/rex/agent"
+
+local function agent()
+  local file = io.open(AGENT_FILE)
+  local name = file and file:read("l")
+  if file then file:close() end
+  name = name and name:match("^%s*(%S+)%s*$")
+  if not name then error("Write the command of your agent into " .. AGENT_FILE, 0) end
+  return name
+end
+
 local SHELL = "com.superlogical.terminal.shell"
 
 local function agentFolder(ctx)
@@ -49,21 +60,21 @@ end
 
 rex.action{
   name = "work",
-  title = "Open Work Tab (Claude + Shell)",
-  description = "Open a tab in this pane's folder with Claude on the left and a shell on the right.",
+  title = "Open Work Tab (Agent + Shell)",
+  description = "Open a tab in this pane's folder with your agent on the left and a shell on the right.",
   run = function(ctx)
     local cwd = agentFolder(ctx)
-    return openPair(cwd:match("([^/]+)$"), cwd, { "claude" }, nil)
+    return openPair(cwd:match("([^/]+)$"), cwd, { agent() }, nil)
   end,
 }
 
 rex.action{
   name = "jarvis",
-  title = "Open Jarvis (Status Screen + Claude)",
-  description = "Open a tab with the live status screen, which also speaks, and Claude beside it.",
+  title = "Open Jarvis (Status Screen + Agent)",
+  description = "Open a tab with the live status screen, which also speaks, and your agent beside it.",
   run = function(ctx)
     local screen = os.getenv("HOME") .. "/.config/rex/bin/jarvis"
-    return openPair("JARVIS", agentFolder(ctx), { screen }, { "claude" })
+    return openPair("JARVIS", agentFolder(ctx), { screen }, { agent() })
   end,
 }
 rex.bind("cmd+j>cmd+j", "jarvis")

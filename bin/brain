@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, shutil, subprocess, sys, tempfile
+import json, os, shlex, shutil, subprocess, sys, tempfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -12,7 +12,8 @@ SEAT = os.path.join(DATA, "brain.json")
 BAN = os.path.join(DATA, "brain.stopped")
 MANIFEST = os.environ.get("JARVIS_MANIFEST") or manifest.PATH
 BRAINS = os.environ.get("JARVIS_BRAINS") or os.path.join(os.path.dirname(HERE), "brains.json")
-USAGE = "사용법: brain 이름 [--share-notes] | brain --check | brain --reset\n  고를 수 있는 두뇌: %s\n  --share-notes는 메모와 기억과 다음 회의와 남은 심부름 전부를 두뇌의 회사로 보냅니다. 적지 않으면 그 두뇌가 남긴 심부름의 제목만 다시 읽습니다.\n  --reset은 처음의 두뇌로 돌아갑니다. 로그인은 남겨 둡니다."
+USAGE = "사용법: brain 이름 [--share-notes] | brain --check\n  고를 수 있는 두뇌: %s\n  --share-notes는 메모와 기억과 다음 회의와 남은 심부름 전부를 두뇌의 회사로 보냅니다. 적지 않으면 그 두뇌가 남긴 심부름의 제목만 다시 읽습니다. 봉인된 두뇌에만 씁니다."
+DIRECT = "claude"
 
 
 def die(text):
@@ -110,10 +111,33 @@ def choose(name, brains, personal):
         print("메모, 기억, 회의, 다른 두뇌가 남긴 심부름은 보내지 않습니다. 보내려면: bin/brain %s --share-notes" % name)
 
 
+def trusted():
+    for folder in (os.path.join(DATA, "claude"), os.path.expanduser("~")):
+        try:
+            with open(os.path.join(folder, ".claude.json"), encoding="utf-8") as f:
+                known = json.load(f)
+            if known.get("oauthAccount") and known["projects"][os.path.dirname(HERE)]["hasTrustDialogAccepted"]:
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return False
+
+
+def check_direct():
+    missing = [(name, how) for name, how in (("tmux", "brew install tmux"), (DIRECT, "설치하고 로그인하세요")) if not shutil.which(name)]
+    for name, how in missing:
+        print("  없음 %s (%s)" % (name, how))
+    if not missing and not trusted():
+        print("  없음 두뇌의 폴더 신뢰 (터미널에서 cd %s && %s 를 실행해 로그인하고 이 폴더를 신뢰하세요)" % (shlex.quote(os.path.dirname(HERE)), DIRECT))
+        return 1
+    if not missing:
+        print("  ok   두뇌: %s" % DIRECT)
+    return int(bool(missing))
+
+
 def check():
     if not os.path.exists(SEAT):
-        print("  ok   두뇌: 처음 그대로")
-        return 0
+        return check_direct()
     try:
         with open(SEAT, encoding="utf-8") as f:
             seat = json.load(f)
@@ -138,15 +162,15 @@ def check():
 def main(given):
     if given == ["--check"]:
         return check()
-    if given == ["--reset"]:
+    if given == [DIRECT]:
         if os.path.exists(SEAT):
             os.remove(SEAT)
-        print("처음의 두뇌로 돌아갑니다. 자비스를 다시 켜면 바뀝니다")
+        print("두뇌를 정했습니다: %s. 자비스를 다시 켜면 앉습니다" % DIRECT)
         return 0
     with open(BRAINS, encoding="utf-8") as f:
         brains = json.load(f)
     if not given or given[0] not in brains or given[1:] not in ([], ["--share-notes"]):
-        die(USAGE % ", ".join(brains))
+        die(USAGE % ", ".join(sorted([*brains, DIRECT])))
     choose(given[0], brains, len(given) == 2)
     return 0
 

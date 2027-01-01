@@ -39,7 +39,7 @@ TOOLS += [{"type": "function", "function": {"name": t.name, "description": t.abo
 def reachable(timeout=ONLINE_SECONDS):
     began = time.time()
     try:
-        socket.create_connection(("api.anthropic.com", 443), timeout).close()
+        socket.create_connection(("www.apple.com", 443), timeout).close()
         return True
     except OSError as error:
         missed("%s after %.1f s" % (error, time.time() - began))

@@ -147,8 +147,7 @@ die() { echo "$1" >&2; exit 1; }
 check() {
   [[ $(uname -m) == arm64 ]] && ok "Apple Silicon" || no "Apple Silicon Mac이 필요합니다"
   has uv "brew install uv"; has ffmpeg "brew install ffmpeg"
-  if [[ -e $HOME_TTS/brain.json ]]; then "$HERE/brain" --check || bad=1
-  else has tmux "brew install tmux"; has claude "Claude Code, 직접 연결에 필요. 다른 에이전트는 setup --brain 이름"; fi
+  "$HERE/brain" --check || bad=1
   has bd "brew install beads"
   if errands_there; then ok "할 일 저장소"; else no "할 일 저장소 ($HERE/setup 을 실행)"; fi
   if errands_backed; then ok "할 일 백업"; else no "할 일 백업 ($HERE/setup 을 실행)"; fi
@@ -203,8 +202,9 @@ fi
 chosen=
 if [[ ${1:-} == --brain && -n ${2:-} && $# -eq 2 ]]; then chosen=$2
 elif (($#)); then die "사용법: setup [--check | --spare | --brain 이름 | --voice 견본.wav '견본에서 말하는 문장']"; fi
+[[ -n $chosen || -e $HOME_TTS/brain.json || -x $HOME_TTS/voice/bin/python ]] || die "두뇌를 고르세요: $HERE/setup --brain 이름 (이름 목록: $HERE/brain)"
 needs=(uv ffmpeg bd)
-[[ -n $chosen || -e $HOME_TTS/brain.json ]] || needs+=(tmux)
+[[ $chosen == claude || ( -z $chosen && ! -e $HOME_TTS/brain.json ) ]] && needs+=(tmux)
 for need in "${needs[@]}"; do command -v "$need" >/dev/null || die "먼저 설치하세요: brew install ${need/#bd/beads}"; done
 xcrun --find swiftc >/dev/null 2>&1 || die "먼저 설치하세요: xcode-select --install"
 mkdir -p "$HOME_TTS/voices" "$HOME_TTS/voice"
